@@ -1,0 +1,13 @@
+.codex/
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+node_modules/
+playwright-report/
+test-results/
+.env
+.env.*
+!.env.example

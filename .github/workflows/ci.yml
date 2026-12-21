@@ -1,0 +1,41 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: examples/presentation/frontend/package-lock.json
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python.exe -m pip install --upgrade pip
+          .venv/Scripts/python.exe -m pip install -e '.[test,demo,azure]'
+      - name: Test Python and build the wheel
+        run: |
+          .venv/Scripts/python.exe -X dev -m pytest -q -W error
+          .venv/Scripts/python.exe -m pip wheel --no-deps --wheel-dir dist .
+      - name: Build and test the React demo
+        working-directory: examples/presentation/frontend
+        run: |
+          npm ci
+          npx playwright install chromium
+          npm run build
+          npm run test:e2e
