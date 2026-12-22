@@ -122,6 +122,10 @@ class Session:
         self._id = session_id
         self._store = store
 
+    @property
+    def id(self) -> str:
+        return self._id
+
     @classmethod
     async def start(cls, graph: Graph, *, actor: Actor, store: _Storage[Snapshot]) -> Session:
         if graph.expansions:
