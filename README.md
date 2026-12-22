@@ -81,6 +81,14 @@ async def provide_data(execution_id, changes, expected_revision):
 
 In this example, `tools` is the application's `ExecutionTools` instance and `FieldRef` is imported from `business_graph`.
 
+### Guide when the agent starts an execution
+
+Include start guidance in the prompt configured by your application. For example:
+
+> Use existing executions when the user refers to them. Start a new execution only when the user explicitly asks for one or when the application-defined workflow requires it. If the intended target is unclear, ask before starting. You can work with several authorized executions in the same request.
+
+The prompt guides tool selection. For a strict restriction on creation, have the application filter startable graphs in `ExecutionAccess.catalog()` and enforce the same policy in `ExecutionAccess.start()`.
+
 ## Storage and deployment
 
 The reference store is in memory. The HTTP demo uses fictional data, listens on loopback, and assigns a local actor. A deployed application must supply its own authentication, access rules, and persistent storage. The revision check prevents concurrent overwrites. External side effects require their own idempotency guarantees.
