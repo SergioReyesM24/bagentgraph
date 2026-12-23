@@ -4,22 +4,26 @@ import asyncio
 import os
 import sys
 from collections import Counter
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, replace
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from business_graph import ActionUnavailable, Actor, FieldRef, Graph, InvalidInput, RevisionConflict
 from business_graph.agent_tools import ExecutionTools
 from business_graph.postgres import PostgresExecutionStore
-from examples.agent_executions import AGENT, AMOUNT, HUMAN, QUOTE, REVIEW, definitions
+from examples.agent_executions import AGENT, AMOUNT, HUMAN, PREMIUM, PRIORITY, QUOTE, REVIEW, definitions
 from examples.durable_agent_postgres import DurableDemoAccess, migrate_owners
+from examples.durable_viewer.api import ViewerIdentity, router as viewer_router
+from examples.durable_viewer.traces import PostgresActivitySink, migrate_traces
 
 
 STRANGER = Actor("other-test-owner")
+VIEWER_GRAPHS = frozenset({QUOTE, REVIEW})
+router = APIRouter()
 
 
 def instrumented_graphs(calls):
@@ -52,15 +56,37 @@ async def lifespan(app):
         for key, actor in (("AGENT", AGENT), ("HUMAN", HUMAN), ("STRANGER", STRANGER))
     }
     app.state.calls = Counter()
-    async with PostgresExecutionStore(os.environ["DATABASE_URL"]) as store:
+    async with AsyncExitStack() as stack:
+        store = await stack.enter_async_context(PostgresExecutionStore(os.environ["DATABASE_URL"]))
         access = DurableDemoAccess(store, graphs=instrumented_graphs(app.state.calls))
-        access.grants[STRANGER.id] = {QUOTE, REVIEW}
+        access.grants[STRANGER.id] = VIEWER_GRAPHS
         access.principals[STRANGER.id] = "account-b"
         app.state.access = access
+        app.state.activity_sink = (
+            await stack.enter_async_context(PostgresActivitySink(store)) if app.state.trace_enabled else None
+        )
+        if app.state.viewer_enabled:
+            app.state.viewer_store = store
+            app.state.viewer_identities = viewer_identities(access)
         yield
 
 
-app = FastAPI(lifespan=lifespan)
+def viewer_identities(access: DurableDemoAccess) -> dict[str, ViewerIdentity]:
+    identities = {}
+    for key, name, owner, fields in (
+        ("LAB_VIEWER_TOKEN", "viewer", "account-a", {AMOUNT, PREMIUM, PRIORITY}),
+        ("LAB_VIEWER_STRANGER_TOKEN", "viewer-stranger", "account-b", {AMOUNT}),
+    ):
+        token = os.environ.get(key)
+        if not token:
+            if key == "LAB_VIEWER_TOKEN":
+                raise RuntimeError("The enabled viewer needs LAB_VIEWER_TOKEN")
+            continue
+        identity = Actor(name, read_fields=fields)
+        identities[f"Bearer {token}"] = ViewerIdentity(owner, VIEWER_GRAPHS, identity)
+        access.principals[identity.id] = owner
+        access.grants[identity.id] = VIEWER_GRAPHS
+    return identities
 
 
 def actor(request: Request, authorization: Annotated[str | None, Header()] = None) -> Actor:
@@ -70,26 +96,27 @@ def actor(request: Request, authorization: Annotated[str | None, Header()] = Non
     return identity
 
 
-@app.exception_handler(ActionUnavailable)
+def tools(request: Request, current: Annotated[Actor, Depends(actor)]) -> ExecutionTools:
+    return ExecutionTools(request.app.state.access, current, activity_sink=request.app.state.activity_sink)
+
+
 async def unavailable(request: Request, exc: ActionUnavailable):
-    return JSONResponse({"pod": app.state.pod, "error": "unavailable"}, status_code=404)
+    return JSONResponse({"pod": request.app.state.pod, "error": "unavailable"}, status_code=404)
 
 
-@app.exception_handler(RevisionConflict)
 async def conflict(request: Request, exc: RevisionConflict):
     return JSONResponse(
-        {"pod": app.state.pod, "error": "revision_conflict", "actual": exc.actual}, status_code=409,
+        {"pod": request.app.state.pod, "error": "revision_conflict", "actual": exc.actual}, status_code=409,
     )
 
 
-@app.exception_handler(InvalidInput)
 async def invalid(request: Request, exc: InvalidInput):
-    return JSONResponse({"pod": app.state.pod, "error": "invalid_input"}, status_code=422)
+    return JSONResponse({"pod": request.app.state.pod, "error": "invalid_input"}, status_code=422)
 
 
-@app.get("/health")
-async def health():
-    return {"pod": app.state.pod}
+@router.get("/health")
+async def health(request: Request):
+    return {"pod": request.app.state.pod}
 
 
 class Edit(BaseModel):
@@ -102,31 +129,33 @@ class Action(BaseModel):
     name: Literal["triage", "confirm_quote"]
 
 
-@app.post("/start/{graph_id}")
-async def start(graph_id: str, current: Annotated[Actor, Depends(actor)]):
-    result = await ExecutionTools(app.state.access, current).start(graph_id)
-    return {"pod": app.state.pod, "result": result}
+@router.post("/start/{graph_id}")
+async def start(graph_id: str, request: Request, toolkit: Annotated[ExecutionTools, Depends(tools)]):
+    result = await toolkit.start(graph_id)
+    return {"pod": request.app.state.pod, "result": result}
 
 
-@app.post("/data/{execution_id}")
-async def data(execution_id: str, edit: Edit, current: Annotated[Actor, Depends(actor)]):
-    result = await ExecutionTools(app.state.access, current).provide_data(
-        execution_id, {AMOUNT: edit.amount}, expected_revision=edit.revision,
-    )
-    return {"pod": app.state.pod, "result": result}
+@router.get("/discover/{execution_id}")
+async def discover(execution_id: str, request: Request, toolkit: Annotated[ExecutionTools, Depends(tools)]):
+    result = await toolkit.discover(execution_id)
+    return {"pod": request.app.state.pod, "result": result}
 
 
-@app.post("/action/{execution_id}")
-async def action(execution_id: str, command: Action, current: Annotated[Actor, Depends(actor)]):
-    result = await ExecutionTools(app.state.access, current).perform_action(
-        execution_id, command.name, expected_revision=command.revision,
-    )
-    return {"pod": app.state.pod, "result": result}
+@router.post("/data/{execution_id}")
+async def data(execution_id: str, edit: Edit, request: Request, toolkit: Annotated[ExecutionTools, Depends(tools)]):
+    result = await toolkit.provide_data(execution_id, {AMOUNT: edit.amount}, expected_revision=edit.revision)
+    return {"pod": request.app.state.pod, "result": result}
 
 
-@app.get("/detail/{execution_id}")
-async def detail(execution_id: str, current: Annotated[Actor, Depends(actor)]):
-    execution = await app.state.access.resolve(execution_id, actor=current)
+@router.post("/action/{execution_id}")
+async def action(execution_id: str, command: Action, request: Request, toolkit: Annotated[ExecutionTools, Depends(tools)]):
+    result = await toolkit.perform_action(execution_id, command.name, expected_revision=command.revision)
+    return {"pod": request.app.state.pod, "result": result}
+
+
+@router.get("/detail/{execution_id}")
+async def detail(execution_id: str, request: Request, current: Annotated[Actor, Depends(actor)]):
+    execution = await request.app.state.access.resolve(execution_id, actor=current)
     if execution is None:
         raise ActionUnavailable("Unknown lab execution")
     session = execution.session
@@ -137,17 +166,38 @@ async def detail(execution_id: str, current: Annotated[Actor, Depends(actor)]):
         if isinstance(key, FieldRef) and key in current.read_fields
     }
     return {
-        "pod": app.state.pod, "calls": dict(app.state.calls),
+        "pod": request.app.state.pod, "calls": dict(request.app.state.calls),
         "result": {"id": view.id, "graph": asdict(session.graph_ref), "revision": view.revision,
                    "status": view.status, "waitingFor": view.waiting_for.value if view.waiting_for else None,
                    "node": view.node_id, "fields": fields, "actions": view.actions, "history": page},
     }
 
 
+def create_app(*, viewer_enabled: bool = False, trace_enabled: bool = False) -> FastAPI:
+    app = FastAPI(lifespan=lifespan)
+    app.state.viewer_enabled = viewer_enabled
+    app.state.trace_enabled = trace_enabled
+    app.include_router(router)
+    if viewer_enabled:
+        app.include_router(viewer_router)
+    app.add_exception_handler(ActionUnavailable, unavailable)
+    app.add_exception_handler(RevisionConflict, conflict)
+    app.add_exception_handler(InvalidInput, invalid)
+    return app
+
+
+app = create_app(
+    viewer_enabled=os.environ.get("LAB_VIEWER_ENABLED") == "1",
+    trace_enabled=os.environ.get("LAB_VIEWER_TRACES") == "1",
+)
+
+
 async def migrate():
     async with PostgresExecutionStore(os.environ["DATABASE_URL"]) as store:
         await store.migrate()
         await migrate_owners(store)
+        if os.environ.get("LAB_VIEWER_TRACES") == "1":
+            await migrate_traces(store)
 
 
 if __name__ == "__main__":
