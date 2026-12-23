@@ -1,4 +1,4 @@
-"""Verify durable executions on individually addressed kind pods."""
+"""Verify durable executions and the optional viewer on isolated kind pods."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +9,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import re
 import secrets
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -19,7 +20,8 @@ from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-IMAGE = "bagentgraph-durable:phase08"
+FRONTEND = ROOT / "examples" / "presentation" / "frontend"
+IMAGE = "bagentgraph-durable:phase09"
 NODE_IMAGE = "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -38,12 +40,14 @@ def check(condition, message):
 
 class Laboratory:
     def __init__(self, directory):
-        self.name = f"bagentgraph-phase08-{secrets.token_hex(4)}"
+        self.name = f"bagentgraph-phase09-{secrets.token_hex(4)}"
         self.context = f"kind-{self.name}"
         self.config = str(Path(directory) / "kubeconfig.yaml")
         self.images = str(Path(directory) / "images.tar")
         self.created = False
         self.tokens = {role: secrets.token_urlsafe(24) for role in ("agent", "human", "stranger")}
+        self.viewer_token = secrets.token_urlsafe(24)
+        self.viewer_stranger_token = secrets.token_urlsafe(24)
         self.env = {**os.environ, "KUBECONFIG": self.config, "KIND_EXPERIMENTAL_PROVIDER": "docker"}
         self.env.pop("DOCKER_HOST", None)
         if os.name == "nt":
@@ -58,7 +62,7 @@ class Laboratory:
     def k(self, *args, **kwargs):
         return self.run(*self.kube, *args, **kwargs)
 
-    def provision(self):
+    def provision(self, *, viewer=False):
         check(self.run("docker", "info", "--format", "{{.OSType}}") == "linux", "The lab needs Linux Docker")
         print(f"Creating isolated kind lab {self.name}", flush=True)
         architecture = self.run("docker", "info", "--format", "{{.Architecture}}")
@@ -85,7 +89,13 @@ class Laboratory:
         self.secret("durable-demo-app", {
             "DATABASE_URL": f"postgresql://lab:{password}@postgres:5432/lab",
             **{f"LAB_{role.upper()}_TOKEN": token for role, token in self.tokens.items()},
+            **({"LAB_VIEWER_TOKEN": self.viewer_token,
+                "LAB_VIEWER_STRANGER_TOKEN": self.viewer_stranger_token} if viewer else {}),
         })
+        self.k("apply", "-f", "-", data=json.dumps({
+            "apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "durable-demo-settings"},
+            "data": {"LAB_VIEWER_ENABLED": "1" if viewer else "0", "LAB_VIEWER_TRACES": "1" if viewer else "0"},
+        }))
         postgres_service, postgres, migration, demo = (HERE / "kubernetes.yaml").read_text(
             encoding="utf-8"
         ).split("\n---\n")
@@ -113,6 +123,33 @@ class Laboratory:
     def close(self):
         if self.created:
             self.run("kind", "delete", "cluster", "--name", self.name, "--kubeconfig", self.config)
+
+    @contextmanager
+    def viewer_variant(self, *, enabled, traces):
+        """Run a separate pod with explicit flags inside this lab's cluster."""
+        name = f"viewer-{secrets.token_hex(4)}"
+        pod = {
+            "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name},
+            "spec": {"containers": [{
+                "name": "app", "image": IMAGE, "imagePullPolicy": "Never",
+                "envFrom": [{"secretRef": {"name": "durable-demo-app"}}],
+                "env": [
+                    {"name": "LAB_VIEWER_ENABLED", "value": "1" if enabled else "0"},
+                    {"name": "LAB_VIEWER_TRACES", "value": "1" if traces else "0"},
+                    {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+                    {"name": "POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
+                ],
+                "readinessProbe": {"httpGet": {"path": "/health", "port": 8000}},
+            }]},
+        }
+        self.k("apply", "-f", "-", data=json.dumps(pod))
+        try:
+            self.k("wait", "--for=condition=Ready", f"pod/{name}", "--timeout=120s", timeout=150)
+            metadata = json.loads(self.k("get", "pod", name, "-o", "json"))["metadata"]
+            with self.route({"name": name, "uid": metadata["uid"]}) as client:
+                yield client
+        finally:
+            self.k("delete", "pod", name, "--wait=true", "--timeout=90s", timeout=120)
 
     @contextmanager
     def route(self, pod):
@@ -154,17 +191,24 @@ class PodClient:
         self.tokens = tokens
 
     def call(self, path, body=None, *, role="agent", status=200):
+        actual, result = self.request(path, body, token=self.tokens[role])
+        accepted = (status,) if isinstance(status, int) else status
+        check(actual in accepted, f"Unexpected response {actual} from {path} on {self.pod['name']}: {result}")
+        check(result["pod"] == self.pod, f"Request did not reach expected pod: {path}")
+        return actual, result
+
+    def request(self, path, body=None, *, token=None, method=None):
         request = Request(self.url + path, data=json.dumps(body).encode() if body is not None else None,
-                          headers={"Authorization": f"Bearer {self.tokens[role]}", "Content-Type": "application/json"})
+                          headers={"Content-Type": "application/json",
+                                   **({"Authorization": f"Bearer {token}"} if token else {})}, method=method)
         try:
             with urlopen(request, timeout=20) as response:
                 actual, result = response.status, json.load(response)
         except HTTPError as error:
             with error:
                 actual, result = error.code, json.load(error)
-        accepted = (status,) if isinstance(status, int) else status
-        check(actual in accepted, f"Unexpected response {actual} from {path} on {self.pod['name']}: {result}")
-        check(result["pod"] == self.pod, f"Request did not reach expected pod: {path}")
+        if "pod" in result:
+            check(result["pod"] == self.pod, f"Request did not reach expected pod: {path}")
         return actual, result
 
     def start(self, graph):
@@ -253,20 +297,140 @@ def scenario(lab, full):
         check(response["result"]["status"] == "COMPLETED" and response["result"]["revision"] == 4,
               "Human confirmation did not publish revision 4")
         check(c_pod.detail(b)["result"] == original_b, "B changed during operations on A")
-        evidence.update(restoredRevision=1, raceRevision=3, raceWinner=winner, conflictPod=loser["pod"],
+        evidence.update(executionA=a, executionB=b, restoredRevision=1, raceRevision=3, raceWinner=winner, conflictPod=loser["pod"],
                         winnerEvents=len(committed_events), confirmedRevision=4, unchangedB=original_b["revision"])
         return evidence
 
 
+def viewer_checks(lab, client, evidence):
+    """Check real authorization and optional traces before starting Chromium."""
+    root = "/api/viewer/executions"
+    a = evidence["executionA"]
+    status, listing = client.request(root, token=lab.viewer_token)
+    check(status == 200 and {row["id"] for row in listing["items"]} >= {a, evidence["executionB"]},
+          "Viewer did not list both executions")
+    check(client.request(root)[0] == 401, "Anonymous viewer access was accepted")
+    check(client.request(root, token=lab.viewer_token, method="POST")[0] == 405,
+          "Viewer unexpectedly accepts writes")
+    status, other = client.request(root, token=lab.viewer_stranger_token)
+    check(status == 200 and not other["items"], "Another owner can list executions")
+    check(client.request(f"{root}/{a}", token=lab.viewer_stranger_token)[0] == 404,
+          "Another owner can read execution A")
+    status, detail = client.request(f"{root}/{a}", token=lab.viewer_token)
+    check(status == 200 and detail["revision"] == evidence["confirmedRevision"], "Wrong viewer revision")
+    fields = {field["ref"]["key"]: field["value"] for field in detail["fields"]}
+    check({"amount", "premium"} <= fields.keys() and "confirmed_by" not in fields,
+          "Viewer returned incorrect authorized fields")
+
+    deadline = time.monotonic() + 30
+    while True:
+        status, activity = client.request(f"{root}/{a}/activity?limit=100", token=lab.viewer_token)
+        check(status == 200, "Viewer activity endpoint failed")
+        rows = activity["items"]
+        if any(row["type"] == "attempt" and row["outcome"] == "conflict" for row in rows):
+            break
+        check(time.monotonic() < deadline, "Conflict trace did not arrive")
+        time.sleep(0.25)
+
+    with lab.viewer_variant(enabled=True, traces=False) as no_traces:
+        status, activity = no_traces.request(f"{root}/{a}/activity?limit=100", token=lab.viewer_token)
+        check(status == 200 and activity["traceState"] == "disabled", "Trace-off mode was not reported")
+        check(activity["items"] and all(row["type"] == "committed" for row in activity["items"]),
+              "Committed events were unavailable without traces")
+    with lab.viewer_variant(enabled=False, traces=False) as disabled:
+        check(disabled.request(root, token=lab.viewer_token)[0] == 404, "Disabled viewer route is still mounted")
+    return {"viewerPod": client.pod, "authorizedFields": sorted(fields), "foreignOwnerDenied": True,
+            "readOnly": True, "traceOffHistory": True, "viewerDisabled": True}
+
+
+def viewer_environment(lab, client, port):
+    return {**lab.env, "BAGENTGRAPH_VIEWER_API_URL": client.url,
+            "BAGENTGRAPH_VIEWER_TOKEN": lab.viewer_token, "BAGENTGRAPH_VIEWER_PORT": str(port)}
+
+
+def node_executable():
+    node = shutil.which("node")
+    check(node is not None, "Node.js is required for the viewer scenario")
+    return node
+
+
+def live_browser_test(lab, client, evidence, *, port, screenshots):
+    cli = FRONTEND / "node_modules" / "@playwright" / "test" / "cli.js"
+    check(cli.is_file(), "Install the frontend dependencies and Playwright Chromium before running the viewer")
+    environment = {
+        **viewer_environment(lab, client, port), "BAGENTGRAPH_LIVE_EVIDENCE": json.dumps(evidence),
+        "BAGENTGRAPH_LIVE_STRANGER_TOKEN": lab.viewer_stranger_token,
+    }
+    if screenshots:
+        environment["BAGENTGRAPH_SCREENSHOTS_DIR"] = str(screenshots.resolve())
+    print("Running Chromium against the surviving pod and PostgreSQL", flush=True)
+    subprocess.run((node_executable(), str(cli), "test", "--config", "playwright.viewer.config.ts", "live.spec.ts"),
+                   cwd=FRONTEND, env=environment, check=True, timeout=180, creationflags=NO_WINDOW)
+
+
+@contextmanager
+def keep_viewer(lab, client, evidence, *, port):
+    vite = FRONTEND / "node_modules" / "vite" / "bin" / "vite.js"
+    check(vite.is_file(), "Install the frontend dependencies before starting the viewer")
+    process = subprocess.Popen(
+        (node_executable(), str(vite), "--host", "127.0.0.1", "--port", str(port), "--strictPort"),
+        cwd=FRONTEND, env=viewer_environment(lab, client, port), creationflags=NO_WINDOW,
+    )
+    try:
+        base = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 30
+        while True:
+            check(process.poll() is None, "The viewer server exited before becoming ready")
+            try:
+                with urlopen(f"{base}/api/viewer/executions", timeout=2) as response:
+                    result = json.load(response)
+                check(result["pod"] == client.pod, "The viewer proxy reached the wrong pod")
+                break
+            except (OSError, ValueError):
+                check(time.monotonic() < deadline, "The viewer proxy did not become ready")
+                time.sleep(0.25)
+        print(f"Viewer available at {base}/viewer.html?execution={evidence['executionA']}", flush=True)
+        yield process
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("cross-pod", "full"), required=True)
+    parser.add_argument("--scenario", choices=("cross-pod", "full", "viewer"), required=True)
+    parser.add_argument("--screenshots-dir", type=Path, help="Save Chromium viewer screenshots in this directory")
+    parser.add_argument("--keep-open", action="store_true", help="Keep the viewer and its isolated lab running")
+    parser.add_argument("--viewer-port", type=int, default=4174, help="Loopback port for Chromium and the viewer")
     args = parser.parse_args()
+    if args.scenario != "viewer" and (args.screenshots_dir or args.keep_open):
+        parser.error("--screenshots-dir and --keep-open require --scenario viewer")
+    if not 1 <= args.viewer_port <= 65535:
+        parser.error("--viewer-port must be between 1 and 65535")
     with TemporaryDirectory(prefix="bagentgraph-kind-") as directory:
         lab = Laboratory(directory)
         try:
-            lab.provision()
-            evidence = scenario(lab, args.scenario == "full")
+            lab.provision(viewer=args.scenario == "viewer")
+            evidence = scenario(lab, args.scenario != "cross-pod")
+            if args.scenario == "viewer":
+                with lab.route(evidence["survivor"]) as client:
+                    evidence["viewerChecks"] = viewer_checks(lab, client, evidence)
+                    live_browser_test(lab, client, evidence, port=args.viewer_port, screenshots=args.screenshots_dir)
+                    print(json.dumps({"scenario": args.scenario, **evidence}, indent=2), flush=True)
+                    if args.keep_open:
+                        with keep_viewer(lab, client, evidence, port=args.viewer_port) as process:
+                            print("Press Ctrl+C to stop the viewer and remove the lab.", flush=True)
+                            try:
+                                while process.poll() is None:
+                                    time.sleep(1)
+                            except KeyboardInterrupt:
+                                pass
+                            check(process.poll() is None, "The viewer server stopped unexpectedly")
+                return
             print(json.dumps({"scenario": args.scenario, **evidence}, indent=2))
         finally:
             lab.close()

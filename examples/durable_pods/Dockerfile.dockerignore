@@ -9,5 +9,9 @@
 !examples/durable_agent_postgres.py
 !examples/durable_pods/
 !examples/durable_pods/app.py
+!examples/durable_viewer/
+!examples/durable_viewer/api.py
+!examples/durable_viewer/queries.py
+!examples/durable_viewer/traces.py
 **/__pycache__/
 **/*.egg-info/
