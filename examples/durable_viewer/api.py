@@ -139,3 +139,126 @@ async def detail(
         ],
         "pod": request.app.state.pod,
     }
+
+
+_ActivityType = Literal["all", "attempts", "committed"]
+_MAX_SEQUENCE = 2**63 - 1
+
+
+def _activity_cursor(value: dict, identity: ViewerIdentity, execution_id: str, kind: str, revision: int | None):
+    try:
+        ceiling = value["revision"]
+        trace_ceiling = value["traceCeiling"]
+        trace_state = value["traceState"]
+        stamp, source, major, minor = value["after"]
+        if (
+            value["execution"] != execution_id or value["identity"] != identity.actor.id or value["kind"] != kind
+            or type(ceiling) is not int or not 0 <= ceiling <= _MAX_SEQUENCE
+            or (revision is not None and revision != ceiling)
+            or trace_state not in ("available", "disabled", "unavailable")
+            or type(trace_ceiling) is not int or not 0 <= trace_ceiling <= _MAX_SEQUENCE
+            or type(source) is not int or source not in (0, 1)
+            or any(type(part) is not int or not 0 <= part <= _MAX_SEQUENCE for part in (major, minor))
+        ):
+            raise ValueError
+        return ceiling, trace_ceiling, trace_state, (_cursor_time(stamp), source, major, minor)
+    except (KeyError, ValueError, TypeError) as error:
+        raise HTTPException(422, "Invalid activity cursor") from error
+
+
+def _committed_item(row: tuple) -> tuple[tuple, dict]:
+    stamp, revision, position, payload = row
+    field = payload.get("field")
+    return (stamp, 0, revision, position), {
+        "id": f"event:{revision}:{position}", "type": "committed", "timestamp": stamp,
+        "actor": payload["actor"], "name": payload["type"], "outcome": "committed",
+        "revision": revision, "operationId": payload.get("operationId"),
+        "confirmedRevision": revision, "expectedRevision": None, "actualRevision": None,
+        "fields": [field] if field is not None else [],
+    }
+
+
+def _attempt_item(row: tuple, allowed_fields: list) -> tuple[tuple, dict]:
+    stamp, sequence, payload, confirmed = row
+    return (stamp, 1, sequence, 0), {
+        "id": f"attempt:{sequence}", "type": "attempt", "timestamp": stamp,
+        "actor": payload["actor"], "name": payload["tool"], "outcome": payload["outcome"],
+        "revision": None, "operationId": payload["operation_id"],
+        "confirmedRevision": confirmed, "expectedRevision": payload.get("expected_revision"),
+        "actualRevision": payload.get("actual_revision"),
+        "fields": [field for field in payload.get("fields", []) if field in allowed_fields],
+    }
+
+
+@router.get("/executions/{execution_id}/activity")
+async def activity(
+    execution_id: str, request: Request, response: Response,
+    authorization: Annotated[str | None, Header()] = None,
+    type: _ActivityType = "all",
+    revision: Annotated[int | None, Query(ge=0, le=_MAX_SEQUENCE)] = None,
+    cursor: Annotated[str | None, Query(max_length=2048)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+):
+    identity = _identity(request, response, authorization)
+    session = await _resolve(request, identity, execution_id)
+    view = await session.observe(actor=identity.actor)
+    store = request.app.state.viewer_store
+    allowed_fields = [field_identity(ref) for ref in identity.actor.read_fields]
+    after = None
+    if cursor:
+        revision, trace_ceiling, trace_state, after = _activity_cursor(
+            _decode_cursor(cursor), identity, execution_id, type, revision,
+        )
+    else:
+        revision = view.revision if revision is None else revision
+        trace_ceiling = 0
+        trace_state = "disabled" if not request.app.state.trace_enabled else "available"
+    if revision > view.revision:
+        raise HTTPException(422, "Invalid activity revision")
+
+    refresh_required = False
+    attempts = []
+    if trace_state == "available":
+        if not request.app.state.trace_enabled:
+            trace_state = "disabled"
+            refresh_required = bool(cursor and type != "committed")
+        else:
+            try:
+                if not cursor:
+                    trace_ceiling = await queries.trace_ceiling(store, execution_id)
+                attempts = (
+                    await queries.attempted_activity(
+                        store, execution_id, revision=revision, ceiling=trace_ceiling, fields=allowed_fields,
+                        after=after, limit=limit + 1,
+                    ) if type != "committed" else []
+                )
+            except (PostgresError, TimeoutError):
+                trace_state = "unavailable"
+                refresh_required = bool(cursor and type != "committed")
+                attempts = []
+    else:
+        attempts = []
+    if refresh_required:
+        return {"items": [], "nextCursor": None, "revision": revision, "traceState": trace_state,
+                "refreshRequired": True, "pod": request.app.state.pod}
+
+    events = (
+        await queries.committed_activity(
+            store, execution_id, revision=revision, fields=allowed_fields, after=after, limit=limit + 1,
+        ) if type != "attempts" else []
+    )
+    ordered = sorted(
+        [*(_committed_item(row) for row in events), *(_attempt_item(row, allowed_fields) for row in attempts)],
+        key=lambda item: item[0], reverse=True,
+    )
+    page = ordered[:limit]
+    next_cursor = None
+    if len(ordered) > limit:
+        stamp, source, major, minor = page[-1][0]
+        next_cursor = _encode_cursor({
+            "identity": identity.actor.id, "execution": execution_id, "kind": type, "revision": revision,
+            "traceCeiling": trace_ceiling, "traceState": trace_state,
+            "after": [stamp.astimezone(UTC).isoformat(), source, major, minor],
+        })
+    return {"items": [item for _, item in page], "nextCursor": next_cursor, "revision": revision,
+            "traceState": trace_state, "refreshRequired": False, "pod": request.app.state.pod}
