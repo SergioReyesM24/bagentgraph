@@ -1,0 +1,81 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          envFrom:
+            - secretRef: {name: durable-demo-db}
+          readinessProbe:
+            exec:
+              command: [pg_isready, "-h", "127.0.0.1"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: bagentgraph-durable:phase08
+          imagePullPolicy: Never
+          command: [python, "-m", examples.durable_pods.app, migrate]
+          envFrom:
+            - secretRef: {name: durable-demo-app}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: durable-demo
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: durable-demo}
+  template:
+    metadata:
+      labels: {app: durable-demo}
+    spec:
+      containers:
+        - name: app
+          image: bagentgraph-durable:phase08
+          imagePullPolicy: Never
+          envFrom:
+            - secretRef: {name: durable-demo-app}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: {fieldPath: metadata.name}
+            - name: POD_UID
+              valueFrom:
+                fieldRef: {fieldPath: metadata.uid}
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
