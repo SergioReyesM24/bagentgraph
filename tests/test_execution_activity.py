@@ -116,3 +116,100 @@ def test_nested_sessions_do_not_inherit_start_attribution():
         return NodeResult({})
 
     asyncio.run(run())
+
+
+def test_activity_distinguishes_observation_no_change_conflict_and_rejection():
+    async def run():
+        access = Access()
+        traces = []
+        tracked = ExecutionTools(access, AGENT, activity_sink=traces.append)
+        execution_id = (await tracked.start(QUOTE))["sessionId"]
+        await tracked.provide_data(execution_id, {AMOUNT: 120}, expected_revision=0)
+        assert (await tracked.discover(execution_id))["revision"] == 1
+        assert (await tracked.provide_data(execution_id, {AMOUNT: 120}, expected_revision=1))["revision"] == 1
+        with pytest.raises(RevisionConflict):
+            await tracked.provide_data(execution_id, {AMOUNT: "must-not-be-recorded"}, expected_revision=0)
+        with pytest.raises(ActionUnavailable):
+            await tracked.perform_action(execution_id, "confirm_quote", expected_revision=1)
+        access.denied = True
+        with pytest.raises(ActionUnavailable):
+            await tracked.discover(execution_id)
+        with pytest.raises(ActionUnavailable):
+            await tracked.start(REVIEW)
+
+        assert [trace.outcome for trace in traces] == [
+            "committed", "committed", "read", "no_change", "conflict", "rejected",
+        ]
+        assert traces[4].actual_revision == 1
+        assert all(trace.published_revision is None for trace in traces[2:])
+        assert traces[4].fields == (AMOUNT,)
+        assert "must-not-be-recorded" not in repr(traces)
+        assert "confirm_quote" not in repr(traces)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("published", (False, True))
+def test_ambiguous_write_retains_attempt_but_only_real_events_prove_commit(published):
+    class AmbiguousStore(SerializedStore):
+        async def commit(self, record, expected_revision, events):
+            if published:
+                await super().commit(record, expected_revision, events)
+            raise ConnectionError("connection was interrupted")
+
+    async def run():
+        access = Access(AmbiguousStore())
+        traces = []
+        tracked = ExecutionTools(access, AGENT, activity_sink=traces.append)
+        execution_id = (await tracked.start(QUOTE))["sessionId"]
+        with pytest.raises(ConnectionError, match="interrupted"):
+            await tracked.provide_data(execution_id, {AMOUNT: 120}, expected_revision=0)
+        mutation = traces[-1]
+        assert mutation.outcome == "uncertain" and mutation.published_revision is None
+        session = (await access.resolve(execution_id, actor=HUMAN)).session
+        events = (await session.events())["events"]
+        assert any(event.get("operationId") == mutation.operation_id for event in events) is published
+
+    asyncio.run(run())
+
+
+def test_failed_optional_receiver_preserves_the_tool_result_and_error():
+    def broken_sink(activity):
+        raise RuntimeError("trace receiver unavailable")
+
+    async def run():
+        access = Access()
+        tracked = ExecutionTools(access, AGENT, activity_sink=broken_sink)
+        execution_id = (await tracked.start(QUOTE))["sessionId"]
+        updated = await tracked.provide_data(execution_id, {AMOUNT: 120}, expected_revision=0)
+        assert updated["revision"] == 1
+        with pytest.raises(RevisionConflict):
+            await tracked.provide_data(execution_id, {AMOUNT: 140}, expected_revision=0)
+
+    asyncio.run(run())
+
+
+def test_cancelled_execution_and_sibling_context_remain_intact():
+    async def run():
+        started = asyncio.Event()
+
+        class WaitingStore(SerializedStore):
+            async def commit(self, record, expected_revision, events):
+                started.set()
+                await asyncio.Future()
+
+        traces = []
+        access = Access(WaitingStore())
+        tracked = ExecutionTools(access, AGENT, activity_sink=traces.append)
+        execution_id = (await tracked.start(QUOTE))["sessionId"]
+        writing = asyncio.create_task(tracked.provide_data(execution_id, {AMOUNT: 120}, expected_revision=0))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        writing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await writing
+        assert traces[-1].outcome == "cancelled"
+        assert traces[-1].published_revision is None
+        assert (await tracked.discover(execution_id))["revision"] == 0
+        assert traces[-1].outcome == "read"
+
+    asyncio.run(run())
