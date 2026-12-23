@@ -18,7 +18,7 @@ from ._engine import (
 )
 from ._events import Event, Recorder, claim_operation, event_page
 from ._snapshot_codec import decode_event, decode_snapshot, encode_events, encode_snapshot, validate_record
-from .fields import Data, FieldKey, FieldRef, InvalidInput, freeze_data
+from .fields import Data, FieldKey, FieldRef, InvalidInput, field_identity, freeze_data
 from .graph import Graph
 from .inspection import inspect_session
 from .persistence import (
@@ -221,6 +221,20 @@ class Session:
 
     async def observe(self, *, actor: Actor) -> SessionView:
         return self._view(await self._store.read(self._id), actor)
+
+    async def observe_with_graph(self, *, actor: Actor) -> tuple[SessionView, dict]:
+        """Return the visible state and graph from one snapshot without loading history."""
+        state = await self._store.read(self._id)
+        view = self._view(state, actor)
+        diagram = inspect_session(self._id, state.revision, {(): (self._graph, state)}, ())
+        allowed = [field_identity(ref) for ref in actor.read_fields]
+        for instance in diagram["instances"]:
+            for node in instance["nodes"]:
+                for direction in ("reads", "writes"):
+                    node[direction] = [ref for ref in node[direction] if ref in allowed]
+            for transition in instance["transitions"]:
+                transition["reads"] = [ref for ref in transition["reads"] if ref in allowed]
+        return view, diagram
 
     async def inspect(self, *, definition: bool = False) -> dict:
         state = await self._store.read(self._id)

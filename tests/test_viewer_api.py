@@ -77,3 +77,55 @@ def test_opt_in_owner_listing(monkeypatch):
             )).json()
             assert {item["name"] for item in activity["items"]} == {"start", "discover"}
     run_db(run())
+
+
+def test_listing_filters_pagination_and_snapshot_projection(monkeypatch):
+    async def run():
+        async with viewer_lab(monkeypatch) as (_, client, store):
+            first = await start(client)
+            second = await start(client)
+            review = await start(client, REVIEW)
+            revision = await provide(client, first, 120, 0)
+            assert revision == 1
+            confirmed = await client.post(
+                f"/action/{first}", headers=headers("human"), json={"revision": 1, "name": "confirm_quote"},
+            )
+            assert confirmed.status_code == 200
+            base = "/api/viewer/executions"
+            auth = headers("viewer")
+            page = (await client.get(base, params={"graph": "quote", "version": "1", "limit": 1}, headers=auth)).json()
+            assert page["items"][0]["id"] == first
+            next_page = (await client.get(base, params={
+                "graph": "quote", "version": "1", "limit": 1, "cursor": page["nextCursor"],
+            }, headers=auth)).json()
+            assert [item["id"] for item in next_page["items"]] == [second]
+            assert next_page["nextCursor"] is None
+            assert (await client.get(base, params={"status": "COMPLETED"}, headers=auth)).json()["items"][0]["id"] == first
+            assert (await client.get(base, params={"graph": "review"}, headers=auth)).json()["items"][0]["id"] == review
+            assert not (await client.get(base, params={"version": "missing"}, headers=auth)).json()["items"]
+            now = datetime.now(UTC)
+            assert not (await client.get(base, params={"from": (now + timedelta(days=1)).isoformat()}, headers=auth)).json()["items"]
+            assert (await client.get(base, params={"from": "2024-01-01"}, headers=auth)).status_code == 422
+            assert (await client.get(base, params={"limit": 101}, headers=auth)).status_code == 422
+            assert (await client.get(base, params={"cursor": page["nextCursor"]}, headers=auth)).status_code == 422
+            detail = (await client.get(f"{base}/{first}", headers=auth)).json()
+            assert detail["revision"] == 2 and detail["status"] == "COMPLETED"
+            assert detail["diagram"]["currentNode"] == detail["currentNode"]
+            assert {item["ref"]["key"] for item in detail["fields"]} == {AMOUNT.key, PREMIUM.key}
+            assert CONFIRMED_BY.key not in str(detail)
+            for node in detail["diagram"]["nodes"]:
+                assert all(ref["key"] != CONFIRMED_BY.key for ref in node["reads"] + node["writes"])
+            assert (await client.get(f"{base}/{second}", headers=auth)).json()["fields"] == []
+
+            # A stored null remains a present field. Missing fields are omitted.
+            async with store.transaction() as connection:
+                await connection.execute("""
+                    UPDATE bagentgraph_execution SET snapshot = jsonb_set(snapshot, '{data}',
+                        (SELECT jsonb_agg(CASE WHEN pair->0->>'key' = 'amount'
+                            THEN jsonb_build_array(pair->0, 'null'::jsonb) ELSE pair END)
+                           FROM jsonb_array_elements(snapshot->'data') pair))
+                    WHERE id = %s
+                    """, (first,))
+            fields = (await client.get(f"{base}/{first}", headers=auth)).json()["fields"]
+            assert {"ref": {"key": "amount", "entity": "request", "scope": "input"}, "value": None} in fields
+    run_db(run())

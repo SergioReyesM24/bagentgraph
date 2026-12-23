@@ -126,7 +126,16 @@ async def detail(
 ):
     identity = _identity(request, response, authorization)
     session = await _resolve(request, identity, execution_id)
-    view = await session.observe(actor=identity.actor)
+    view, diagram = await session.observe_with_graph(actor=identity.actor)
     ref = session.graph_ref
-    return {"id": view.id, "graph": ref.key, "version": ref.version,
-            "status": view.status, "revision": view.revision, "pod": request.app.state.pod}
+    return {
+        "id": view.id, "graph": ref.key, "version": ref.version, "status": view.status,
+        "revision": view.revision, "currentNode": view.node_id, "waitingFor": view.waiting_for,
+        "diagram": diagram["instances"][0],
+        "fields": [
+            {"ref": field_identity(key), "value": value}
+            for key, value in view.data.items()
+            if isinstance(key, FieldRef) and key in identity.actor.read_fields
+        ],
+        "pod": request.app.state.pod,
+    }
