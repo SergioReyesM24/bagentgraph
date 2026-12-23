@@ -1,6 +1,8 @@
 """Domain events assembled on a private operation and framed at publication."""
 
+from asyncio import Task, current_task
 from bisect import bisect_right
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -25,11 +27,49 @@ class Event:
     timestamp: str
     actor: str
     fact: Fact
+    operation_id: str | None = None
+
+
+@dataclass(slots=True)
+class ToolOperation:
+    id: str
+    actor: str
+    tool: str
+    task: Task | None
+    execution_id: str | None
+    claimed: bool = False
+    attempted: bool = False
+    published_revision: int | None = None
+
+
+tool_operation: ContextVar[ToolOperation | None] = ContextVar("tool_operation", default=None)
+
+
+def claim_operation(tool: str, actor: str, execution_id: str) -> ToolOperation | None:
+    operation = tool_operation.get()
+    if (
+        operation is None or operation.claimed or operation.task is not current_task()
+        or operation.tool != tool or operation.actor != actor
+        or (operation.execution_id is not None and operation.execution_id != execution_id)
+    ):
+        return None
+    operation.execution_id = execution_id
+    operation.claimed = True
+    return operation
 
 
 class Recorder:
-    def __init__(self) -> None:
+    def __init__(self, operation: ToolOperation | None = None) -> None:
         self._facts: list[Fact] = []
+        self._operation = operation
+
+    def publishing(self) -> None:
+        if self._operation is not None:
+            self._operation.attempted = True
+
+    def published(self, revision: int) -> None:
+        if self._operation is not None:
+            self._operation.published_revision = revision
 
     def add(
         self, kind: str, instance: tuple[str, ...] = (), *, node: str | None = None,
@@ -48,7 +88,10 @@ class Recorder:
         if not self._facts:
             return ()
         timestamp = datetime.now(timezone.utc).isoformat()
-        return tuple(Event(revision, index, timestamp, actor, fact) for index, fact in enumerate(self._facts))
+        operation_id = self._operation.id if self._operation is not None else None
+        return tuple(
+            Event(revision, index, timestamp, actor, fact, operation_id) for index, fact in enumerate(self._facts)
+        )
 
 
 def event_page(
@@ -76,10 +119,13 @@ def event_page(
 
 def _document(event: Event) -> dict:
     fact = event.fact
-    return {
+    result = {
         "revision": event.revision, "position": event.position, "timestamp": event.timestamp,
         "actor": event.actor, "type": fact.type, "instanceId": list(fact.instance),
         "node": fact.node, "target": fact.target,
         "field": field_identity(fact.field) if fact.field is not None else None,
         "action": fact.action, "reason": fact.reason,
     }
+    if event.operation_id is not None:
+        result["operationId"] = event.operation_id
+    return result

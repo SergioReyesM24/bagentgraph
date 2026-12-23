@@ -16,7 +16,7 @@ from ._engine import (
     missing_inputs,
     revise,
 )
-from ._events import Event, Recorder, event_page
+from ._events import Event, Recorder, claim_operation, event_page
 from ._snapshot_codec import decode_event, decode_snapshot, encode_events, encode_snapshot, validate_record
 from .fields import Data, FieldKey, FieldRef, InvalidInput, freeze_data
 from .graph import Graph
@@ -90,7 +90,10 @@ async def _publish_revision[T: _Journaled](
     # The storage CAS publishes the projection and journal together.
     draft = replace(state, history=state.history + events.commit(expected_revision + 1, actor.id))
     await asyncio.sleep(0)
-    return await store.save(draft, expected_revision)
+    events.publishing()
+    saved = await store.save(draft, expected_revision)
+    events.published(saved.revision)
+    return saved
 
 
 class MemorySessionStore[T: _Revisioned]:
@@ -186,12 +189,14 @@ class Session:
         if graph.expansions:
             raise ValueError("Starting a graph with expansions requires ComposedSession")
         state = Snapshot(uuid4().hex, 0, graph.initial, freeze_data({}))
-        events = Recorder()
+        events = Recorder(claim_operation("start", actor.id, state.session_id))
         events.add("session_created")
         initial = await advance(graph, state, actor.id, events)
         initial = replace(initial, history=events.commit(0, actor.id))
         await asyncio.sleep(0)
+        events.publishing()
         await store.create(initial)
+        events.published(0)
         return cls(graph, state.session_id, store)
 
     @classmethod
@@ -245,7 +250,7 @@ class Session:
         self, *, actor: Actor, values: Mapping[FieldKey, object], expected_revision: int
     ) -> SessionView:
         state = await self._read_current(expected_revision)
-        events = Recorder()
+        events = Recorder(claim_operation("provide_data", actor.id, self._id))
         if self._graph.dependencies is not None:
             if state.status is not Status.WAITING:
                 raise ActionUnavailable("The session is not open for edits")
@@ -280,7 +285,7 @@ class Session:
         state = await self._read_current(expected_revision)
         if action not in available_actions(self._graph, state, actor.actions):
             raise ActionUnavailable("The action is unavailable")
-        events = Recorder()
+        events = Recorder(claim_operation("perform_action", actor.id, self._id))
         updated = await advance(self._graph, state, actor.id, events, authorized_action=action)
         return await self._publish(updated, actor, expected_revision, events)
 

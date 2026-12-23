@@ -161,10 +161,11 @@ def decode_event(record: EventRecord) -> Event:
         revision, position = record["revision"], record["position"]
         if any(type(value) is not int or value < 0 for value in (revision, position)):
             raise ValueError
+        operation_id = _text(record["operationId"]) if "operationId" in record else None
         return Event(revision, position, _text(record["timestamp"]), _text(record["actor"]), Fact(
             _text(record["type"]), tuple(map(_text, _array(record["instanceId"]))),
             optional("node"), optional("target"), _ref(record["field"]) if record["field"] is not None else None,
             optional("action"), optional("reason"),
-        ))
+        ), operation_id)
     except (KeyError, TypeError, ValueError):
         raise InvalidExecutionRecord("Stored event is invalid") from None
