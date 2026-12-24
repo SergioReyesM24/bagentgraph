@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from ._engine import Snapshot, Status, WaitReason, _Decision, _Result
-from ._events import Event, Fact, _document
+from ._events import NODE_FACT_TYPES, Event, Fact, _document
 from .fields import Data, FieldKey, FieldRef, field_identity, freeze_data
 from .graph import Graph
 from .persistence import EventRecord, ExecutionRecord, GraphRef, InvalidExecutionRecord, JsonValue
@@ -35,6 +35,7 @@ def encode_snapshot(state: Snapshot, ref: GraphRef) -> ExecutionRecord:
         "retry_pending": sorted(state.retry_pending),
         "requested_inputs": [field_identity(key) for key in state.requested_inputs],
         "path": list(state.path),
+        **({"node_facts": dict(state.node_facts)} if state.node_facts is not None else {}),
     })
 
 
@@ -125,6 +126,11 @@ def decode_snapshot(record: ExecutionRecord, graph: Graph) -> Snapshot:
         wait = WaitReason(raw["wait"]) if raw["wait"] is not None else None
         if (status is Status.WAITING) != (wait is not None) or wait is WaitReason.CHILDREN:
             raise ValueError
+        facts = None
+        if "node_facts" in raw:
+            facts = {node(key): _text(kind) for key, kind in _object(raw["node_facts"]).items()}
+            if not set(facts.values()) <= NODE_FACT_TYPES:
+                raise ValueError
         return Snapshot(
             session_id=record.id,
             revision=record.revision,
@@ -143,6 +149,7 @@ def decode_snapshot(record: ExecutionRecord, graph: Graph) -> Snapshot:
             retry_pending=frozenset(map(node, _array(raw["retry_pending"]))),
             requested_inputs=tuple(map(field, _array(raw["requested_inputs"]))),
             path=tuple(map(node, _array(raw["path"]))),
+            node_facts=None if facts is None else MappingProxyType(facts),
         )
     except (KeyError, TypeError, ValueError, RecursionError):
         raise InvalidExecutionRecord("Snapshot does not match the registered graph") from None

@@ -6,12 +6,8 @@ import json
 import re
 from typing import Protocol
 
-from pydantic import ValidationError
-
 from business_graph import ActionUnavailable, InvalidInput, RevisionConflict
-from business_graph.agent_tools import AgentTools
-
-from .commands import ActionCommand, DataCommand
+from business_graph.agent_tools import AgentTools, AgentToolSet
 
 
 class ChatUnavailable(Exception):
@@ -24,44 +20,37 @@ class ChatRunner(Protocol):
 
 class ChatTurn:
     def __init__(self, tools: AgentTools, expected_revision: int) -> None:
-        self._tools = tools
+        self._tools = AgentToolSet(tools)
         self._revision = expected_revision
 
+    def definitions(self) -> list[dict]:
+        return self._tools.definitions()
+
     async def check_current(self) -> dict:
-        current = await self._tools.discover()
-        if current["revision"] != self._revision:
-            raise RevisionConflict(self._revision, current["revision"])
-        return current
+        return self._checked_discovery(await self._tools.invoke("discover", {}))
 
     async def call(self, name: str, arguments: str) -> dict:
         try:
-            if name == "discover":
-                if json.loads(arguments) != {}:
-                    raise InvalidInput("discover takes no arguments")
-                return await self.check_current()
-            if name == "provide_data":
-                command = DataCommand.model_validate_json(arguments)
-                self._require_turn_revision(command.expectedRevision)
-                result = await self._tools.provide_data(
-                    command.values(), expected_revision=command.expectedRevision
-                )
-            elif name == "perform_action":
-                command = ActionCommand.model_validate_json(arguments)
-                self._require_turn_revision(command.expectedRevision)
-                result = await self._tools.perform_action(
-                    tuple(command.instanceId), command.name, expected_revision=command.expectedRevision
-                )
-            else:
-                raise InvalidInput("Unknown tool")
+            data = json.loads(arguments)
+            if name in {"provide_data", "perform_action"} and isinstance(data, dict):
+                self._require_turn_revision(data.get("expectedRevision"))
+            result = await self._tools.invoke(name, data)
         except ActionUnavailable:
             return {"error": "operation_unavailable"}
-        except (InvalidInput, ValidationError, json.JSONDecodeError):
+        except (InvalidInput, json.JSONDecodeError):
             return {"error": "invalid_command"}
+        if name == "discover":
+            return self._checked_discovery(result)
         # A conflict propagates out of the turn, so later calls cannot write.
         self._revision = result["revision"]
         return result
 
-    def _require_turn_revision(self, revision: int) -> None:
+    def _checked_discovery(self, result: dict) -> dict:
+        if result["revision"] != self._revision:
+            raise RevisionConflict(self._revision, result["revision"])
+        return result
+
+    def _require_turn_revision(self, revision: object) -> None:
         if revision != self._revision:
             raise InvalidInput("Use the revision returned by the latest tool")
 

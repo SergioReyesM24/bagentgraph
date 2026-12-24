@@ -94,7 +94,7 @@ export function ExecutionDetail({ id, headingRef, refresh, onRetry }: {
       ? <p className="refresh-status" role="status">Actualizando ejecución…</p>
       : <Message kind="loading">Cargando ejecución…</Message>)}
     {request.error && <Message kind="error">{request.error} <button className="button" onClick={onRetry}>Reintentar</button></Message>}
-    {request.data && <DetailContent id={id} detail={request.data} refreshSignal={refresh} />}
+    {request.data && <DetailContent id={id} detail={request.data} refreshSignal={request.dataRefresh ?? 0} />}
   </article>;
 }
 

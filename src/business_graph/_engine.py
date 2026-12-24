@@ -66,6 +66,7 @@ class Snapshot:
     path: tuple[str, ...] = ()
     instance_id: tuple[str, ...] = ()
     history: tuple[Event, ...] = ()
+    node_facts: Mapping[str, str] | None = None
 
 
 _MAX_STEPS = 64

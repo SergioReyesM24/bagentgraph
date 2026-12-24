@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import uuid4
 
+from ._durable_storage import DurableStorage
 from ._engine import (
     ActionUnavailable,
     Snapshot,
@@ -17,13 +18,12 @@ from ._engine import (
     revise,
 )
 from ._events import Event, Recorder, claim_operation, event_page
-from ._snapshot_codec import decode_event, decode_snapshot, encode_events, encode_snapshot, validate_record
-from .fields import Data, FieldKey, FieldRef, InvalidInput, field_identity, freeze_data
+from ._snapshot_codec import validate_record
+from .fields import Data, FieldKey, FieldRef, InvalidInput, freeze_data
 from .graph import Graph
 from .inspection import inspect_session
 from .persistence import (
-    EventCursor, ExecutionRecord, ExecutionStore, GraphRef, GraphVersionUnavailable,
-    InvalidExecutionRecord,
+    ExecutionStore, GraphRef, GraphVersionUnavailable, InvalidExecutionRecord,
 )
 
 
@@ -131,45 +131,6 @@ def _registered_graph(registry: Mapping[GraphRef, Graph], ref: GraphRef) -> Grap
         raise GraphVersionUnavailable(f"Graph {ref.key!r} version {ref.version!r} is unavailable") from None
 
 
-class _DurableStorage:
-    def __init__(self, store: ExecutionStore, graph: Graph, ref: GraphRef) -> None:
-        self.store = store
-        self.graph = graph
-        self.ref = ref
-
-    def restore(self, record: ExecutionRecord, session_id: str) -> Snapshot:
-        validate_record(record, session_id)
-        if record.graph != self.ref:
-            raise InvalidExecutionRecord("Stored graph identity changed for the execution")
-        return decode_snapshot(record, self.graph)
-
-    async def create(self, state: Snapshot) -> None:
-        await self.store.create(encode_snapshot(state, self.ref), encode_events(state.history))
-
-    async def read(self, session_id: str) -> Snapshot:
-        return self.restore(await self.store.read(session_id), session_id)
-
-    async def save(self, state: Snapshot, expected_revision: int) -> Snapshot:
-        saved = replace(state, revision=expected_revision + 1, history=())
-        await self.store.commit(encode_snapshot(saved, self.ref), expected_revision, encode_events(state.history))
-        return saved
-
-    async def events(
-        self, session_id: str, *, after: EventCursor | None, through: int, limit: int,
-    ) -> tuple[Event, ...]:
-        records = await self.store.read_events(session_id, after=after, through=through, limit=limit)
-        events = tuple(map(decode_event, records))
-        previous = after or (-1, -1)
-        for event in events:
-            key = event.revision, event.position
-            if key <= previous or event.revision > through:
-                raise InvalidExecutionRecord("Stored events are outside the requested range")
-            previous = key
-        if len(events) > limit:
-            raise InvalidExecutionRecord("Store returned too many events")
-        return events
-
-
 class Session:
     def __init__(self, graph: Graph, session_id: str, store: _Storage[Snapshot]) -> None:
         self._graph = graph
@@ -182,7 +143,7 @@ class Session:
 
     @property
     def graph_ref(self) -> GraphRef | None:
-        return self._store.ref if isinstance(self._store, _DurableStorage) else None
+        return self._store.ref if isinstance(self._store, DurableStorage) else None
 
     @classmethod
     async def start(cls, graph: Graph, *, actor: Actor, store: _Storage[Snapshot]) -> Session:
@@ -204,7 +165,7 @@ class Session:
         cls, ref: GraphRef, *, registry: Mapping[GraphRef, Graph], actor: Actor, store: ExecutionStore,
     ) -> Session:
         graph = _registered_graph(registry, ref)
-        return await cls.start(graph, actor=actor, store=_DurableStorage(store, graph, ref))
+        return await cls.start(graph, actor=actor, store=DurableStorage(store, graph, ref))
 
     @classmethod
     async def reopen(
@@ -215,7 +176,7 @@ class Session:
         graph = _registered_graph(registry, record.graph)
         if graph.expansions:
             raise InvalidExecutionRecord("Durable sessions require an independent graph")
-        adapter = _DurableStorage(store, graph, record.graph)
+        adapter = DurableStorage(store, graph, record.graph)
         adapter.restore(record, execution_id)
         return cls(graph, execution_id, adapter)
 
@@ -223,38 +184,30 @@ class Session:
         return self._view(await self._store.read(self._id), actor)
 
     async def observe_with_graph(self, *, actor: Actor) -> tuple[SessionView, dict]:
-        """Return the visible state and graph from one snapshot without loading history."""
+        """Return the visible state and graph for the same committed revision."""
         state = await self._store.read(self._id)
-        view = self._view(state, actor)
-        diagram = inspect_session(self._id, state.revision, {(): (self._graph, state)}, ())
-        allowed = [field_identity(ref) for ref in actor.read_fields]
-        for instance in diagram["instances"]:
-            for node in instance["nodes"]:
-                for direction in ("reads", "writes"):
-                    node[direction] = [ref for ref in node[direction] if ref in allowed]
-            for transition in instance["transitions"]:
-                transition["reads"] = [ref for ref in transition["reads"] if ref in allowed]
-        return view, diagram
+        diagram = await self._inspect_state(state, read_fields=actor.read_fields)
+        return self._view(state, actor), diagram
 
     async def inspect(self, *, definition: bool = False) -> dict:
         state = await self._store.read(self._id)
-        history = state.history
-        if isinstance(self._store, _DurableStorage) and not definition:
-            items = []
-            after = None
-            while page := await self._store.events(self._id, after=after, through=state.revision, limit=250):
-                items.extend(page)
-                after = (page[-1].revision, page[-1].position)
-            history = tuple(items)
+        return await self._inspect_state(state, definition=definition)
+
+    async def _inspect_state(
+        self, state: Snapshot, *, definition: bool = False, read_fields: frozenset[FieldRef] | None = None,
+    ) -> dict:
+        if isinstance(self._store, DurableStorage) and not definition:
+            state = await self._store.with_node_facts(state)
         return inspect_session(
-            self._id, state.revision, {(): (self._graph, state)}, history, definition=definition
+            self._id, state.revision, {(): (self._graph, state)}, state.history,
+            definition=definition, read_fields=read_fields,
         )
 
     async def events(
         self, *, after: tuple[int, int] | None = None, through: int | None = None, limit: int = 50,
     ) -> dict:
         state = await self._store.read(self._id)
-        if isinstance(self._store, _DurableStorage):
+        if isinstance(self._store, DurableStorage):
             ceiling = event_page((), state.revision, after=after, through=through, limit=limit)["throughRevision"]
             history = await self._store.events(self._id, after=after, through=ceiling, limit=limit + 1)
             return event_page(history, state.revision, after=after, through=ceiling, limit=limit)

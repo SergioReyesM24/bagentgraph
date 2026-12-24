@@ -8,6 +8,8 @@ shortTitle: Herramientas para agentes
 
 `AgentToolSet` configura juntas las herramientas `discover`, `provide_data` y `perform_action`. La aplicación fija el `Actor` autenticado y establece la conexión con el proveedor de modelos.
 
+Esta guía corresponde a la rama de desarrollo `main`. Para el paquete publicado, consulta la [guía de integración de la v0.2.0](https://github.com/SergioReyesM24/bagentgraph/blob/v0.2.0/README.md#let-an-agent-operate-independent-executions).
+
 ## Configura las tres herramientas
 
 | Modo | Constructor | `execution_id` |

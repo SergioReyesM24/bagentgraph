@@ -161,16 +161,35 @@ test("un enlace directo a datos se resuelve al cargar la ejecución", async ({ p
   await expect(page.getByRole("link", { name: "exec-amber" })).toHaveAttribute("aria-current", "true");
 });
 
-test("actualizar la ejecución consulta también su actividad", async ({ page }) => {
+test("actualizar consulta la actividad de la revisión que acaba de cargar", async ({ page }) => {
   const requests = await mockViewer(page);
+  let releaseDetail = () => {};
+  const waitForDetail = new Promise<void>(resolve => { releaseDetail = resolve; });
+  let refreshStarted = false;
+  await page.route("**/api/viewer/executions/exec-amber", async route => {
+    if (!refreshStarted) {
+      await route.fallback();
+      return;
+    }
+    await waitForDetail;
+    await route.fulfill({ json: { ...detail, revision: 5 } });
+  });
+
   await page.goto("/viewer.html?execution=exec-amber");
   await expect(page.getByRole("region", { name: "Cronología" })).toBeVisible();
-  const count = (suffix: string) => requests.filter(url => url.pathname.endsWith(suffix)).length;
-  const initialDetail = count("/exec-amber");
-  const initialActivity = count("/exec-amber/activity");
-  await page.getByRole("button", { name: "Actualizar ejecución" }).click();
-  await expect.poll(() => count("/exec-amber")).toBe(initialDetail + 1);
-  await expect.poll(() => count("/exec-amber/activity")).toBe(initialActivity + 1);
+  const revisions = () => requests.filter(url => url.pathname.endsWith("/exec-amber/activity"))
+    .map(url => url.searchParams.get("revision"));
+  expect(revisions()).toEqual(["4"]);
+
+  refreshStarted = true;
+  try {
+    await page.getByRole("button", { name: "Actualizar ejecución" }).click();
+    await expect(page.getByText("Actualizando ejecución…")).toBeVisible();
+    expect(revisions()).toEqual(["4"]);
+  } finally {
+    releaseDetail();
+  }
+  await expect.poll(revisions).toEqual(["4", "5"]);
 });
 
 test("seleccionar un nodo actualiza su inspector en escritorio y móvil", async ({ page }) => {

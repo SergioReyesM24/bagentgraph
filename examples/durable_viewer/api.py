@@ -107,14 +107,11 @@ async def executions(
 
 
 async def _resolve(request: Request, identity: ViewerIdentity, execution_id: str):
-    if not await queries.permits_execution(
-        request.app.state.viewer_store, execution_id, owner=identity.owner, graphs=identity.graphs,
-    ):
+    access = request.app.state.access
+    if access.principals.get(identity.actor.id) != identity.owner:
         raise HTTPException(404, "Execution unavailable", headers={"Cache-Control": "no-store"})
-    execution = await request.app.state.access.resolve(execution_id, actor=identity.actor)
-    if execution is None or (
-        f"{execution.session.graph_ref.key}@{execution.session.graph_ref.version}" not in identity.graphs
-    ):
+    execution = await access.resolve(execution_id, actor=identity.actor, graphs=identity.graphs)
+    if execution is None:
         raise HTTPException(404, "Execution unavailable", headers={"Cache-Control": "no-store"})
     return execution.session
 

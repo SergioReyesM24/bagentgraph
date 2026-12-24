@@ -44,3 +44,5 @@ python examples/durable_pods/smoke.py --scenario viewer --keep-open
 ```
 
 Viewer routes are mounted only when `LAB_VIEWER_ENABLED=1`. The lab also enables `LAB_VIEWER_TRACES=1` and applies the trace migration after the durable-store and ownership migrations. The browser sends same-origin read requests to Vite. Its server-side proxy supplies the temporary viewer credential to the loopback pod port-forward. The token stays in the server and test environments and is never placed in the browser bundle or URL. Without tracing, confirmed events remain available and the activity response reports that attempts are disabled. The lab credentials and proxy are for local acceptance testing. A deployed viewer needs an application-managed authentication and authorization boundary.
+
+Attempt tracing is best effort. A pod may fail to write a trace while a graph revision commits successfully. The viewer's trace status describes whether it can query traces, so an available status can still include gaps. The revision journal is the source for confirmed changes.

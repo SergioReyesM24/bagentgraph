@@ -1,6 +1,6 @@
 """Application-owned authorization for the PostgreSQL demo."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 
 from business_graph import Actor, Graph, Session
 from business_graph.agent_tools import Execution, ExecutionCatalog
@@ -105,7 +105,9 @@ class DurableDemoAccess:
         )
         return Execution(session, self._presentation)
 
-    async def resolve(self, execution_id: str, *, actor: Actor) -> Execution | None:
+    async def resolve(
+        self, execution_id: str, *, actor: Actor, graphs: Set[str] | None = None,
+    ) -> Execution | None:
         principal = self.principals.get(actor.id)
         if principal is None:
             return None
@@ -119,7 +121,10 @@ class DurableDemoAccess:
                 (execution_id, principal),
             )
             row = await result.fetchone()
-        if row is None or f"{row[0]}@{row[1]}" not in self.grants.get(actor.id, set()):
+        allowed = self.grants.get(actor.id, set())
+        if graphs is not None:
+            allowed = allowed & graphs
+        if row is None or f"{row[0]}@{row[1]}" not in allowed:
             return None
         session = await Session.reopen(execution_id, registry=self._registry, store=self._store)
         return Execution(session, self._presentation)

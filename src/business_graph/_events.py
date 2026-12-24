@@ -2,6 +2,7 @@
 
 from asyncio import Task, current_task
 from bisect import bisect_right
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,6 +29,20 @@ class Event:
     actor: str
     fact: Fact
     operation_id: str | None = None
+
+
+NODE_FACT_TYPES = frozenset({
+    "node_completed", "node_invalidated", "node_failed", "node_retry_pending", "validation_rejected",
+})
+
+
+def update_node_facts(recent: dict[tuple[str, ...], dict[str, str]], events: Iterable[Event]) -> None:
+    for event in events:
+        fact = event.fact
+        if fact.type == "instance_added":
+            recent.pop(fact.instance, None)
+        if fact.node is not None and fact.type in NODE_FACT_TYPES:
+            recent.setdefault(fact.instance, {})[fact.node] = fact.type
 
 
 @dataclass(slots=True)

@@ -59,7 +59,9 @@ Run the [two-graph example](examples/agent_executions.py) from the repository ro
 python -m examples.agent_executions
 ```
 
-`AgentToolSet` configures `discover`, `provide_data`, and `perform_action` for one of two modes. Use `for_session(session, actor=..., presentation=...)` when your application has selected the session. Use `for_executions(access, actor=...)` when the agent supplies `execution_id` on each call. The `actor` comes from your application in both modes.
+`AgentToolSet` is available from the `main` checkout. For the published wheel, see the [v0.2.0 agent integration guide](https://github.com/SergioReyesM24/bagentgraph/blob/v0.2.0/README.md#let-an-agent-operate-independent-executions).
+
+It configures `discover`, `provide_data`, and `perform_action` for one of two modes. Use `for_session(session, actor=..., presentation=...)` when your application has selected the session. Use `for_executions(access, actor=...)` when the agent supplies `execution_id` on each call. The `actor` comes from your application in both modes.
 
 ```python
 from business_graph.agent_tools import AgentToolSet

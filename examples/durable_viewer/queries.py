@@ -7,19 +7,6 @@ from psycopg.types.json import Jsonb
 from business_graph.postgres import PostgresExecutionStore
 
 
-async def permits_execution(
-    store: PostgresExecutionStore, execution_id: str, *, owner: str, graphs: frozenset[str],
-) -> bool:
-    async with store.transaction() as connection:
-        rows = await connection.execute("""
-            SELECT 1 FROM bagentgraph_demo_owner owner
-            JOIN bagentgraph_execution execution ON execution.id = owner.execution_id
-             WHERE owner.execution_id = %s AND owner.owner_id = %s
-               AND (execution.graph_key || '@' || execution.graph_version) = ANY(%s)
-            """, (execution_id, owner, sorted(graphs)))
-        return await rows.fetchone() is not None
-
-
 async def list_executions(
     store: PostgresExecutionStore, *, owner: str, graphs: frozenset[str],
     graph: str | None, version: str | None, status: str | None,

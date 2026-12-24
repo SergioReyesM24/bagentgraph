@@ -47,7 +47,7 @@ export type ActivityPage = Page<Activity> & {
   refreshRequired: boolean;
 };
 export type Filters = { graph: string; version: string; status: string; from: string; to: string };
-type RequestState<T> = { data?: T; error?: string; loading: boolean };
+type RequestState<T> = { data?: T; error?: string; loading: boolean; dataRefresh?: number };
 export const ROOT = "/api/viewer/executions";
 export const emptyFilters: Filters = { graph: "", version: "", status: "", from: "", to: "" };
 
@@ -76,7 +76,7 @@ export function useResource<T>(url: string, refresh = 0) {
     const request = new AbortController();
     setState(current => ({ ...current, loading: true, error: undefined }));
     void read<T>(url, request.signal).then(data => {
-      if (!request.signal.aborted) setState({ data, loading: false });
+      if (!request.signal.aborted) setState({ data, loading: false, dataRefresh: refresh });
     }).catch(error => {
       if (!request.signal.aborted) setState({ error: error.message, loading: false });
     });

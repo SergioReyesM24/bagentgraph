@@ -2,11 +2,11 @@
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 
 from ._engine import Snapshot, Status
-from ._events import Event
-from .fields import field_identity
+from ._events import Event, update_node_facts
+from .fields import FieldKey, FieldRef, field_identity
 from .graph import Graph
 
 type InstancePath = tuple[str, ...]
@@ -16,21 +16,29 @@ def _id(*parts: object) -> str:
     return "g_" + json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode().hex()
 
 
+def _field_identities(
+    refs: Iterable[FieldKey], read_fields: Set[FieldRef] | None,
+) -> list[str | dict[str, str]]:
+    return [field_identity(ref) for ref in refs if read_fields is None or ref in read_fields]
+
+
 def _instance(
     path: InstancePath, graph: Graph, state: Snapshot | None = None,
-    facts: Mapping[str, str] | None = None,
+    facts: Mapping[str, str] | None = None, *, read_fields: Set[FieldRef] | None = None,
 ) -> dict:
     nodes = []
     transitions = []
     for node in graph.nodes.values():
         entry = {
             "id": node.id, "diagramId": _id(path, node.id), "initial": node.id == graph.initial,
-            "reads": [field_identity(ref) for ref in node.inputs],
-            "writes": [field_identity(ref) for ref in node.outputs],
+            "reads": _field_identities(node.inputs, read_fields),
+            "writes": _field_identities(node.outputs, read_fields),
             "action": node.action, "safeToRecompute": node.safe_to_recompute,
         }
         if node.id in graph.expansions:
-            entry["expansionRoster"] = field_identity(graph.expansions[node.id].roster)
+            roster = graph.expansions[node.id].roster
+            if read_fields is None or roster in read_fields:
+                entry["expansionRoster"] = field_identity(roster)
         if state is not None:
             entry["state"] = _node_state(node.id, state, facts or {})
         nodes.append(entry)
@@ -38,7 +46,7 @@ def _instance(
             transitions.append({
                 "source": _id(path, transition.source), "target": _id(path, transition.target),
                 "conditional": transition.guard is not None,
-                "reads": [field_identity(ref) for ref in transition.reads],
+                "reads": _field_identities(transition.reads, read_fields),
             })
     result = {
         "path": list(path), "diagramId": _id(path), "nodes": nodes, "transitions": transitions,
@@ -69,25 +77,20 @@ def describe_graph(graph: Graph) -> dict:
 
 def inspect_session(
     session_id: str, revision: int, instances: Mapping[InstancePath, tuple[Graph, Snapshot]],
-    history: Sequence[Event], *, definition: bool = False,
+    history: Sequence[Event], *, definition: bool = False, read_fields: Set[FieldRef] | None = None,
 ) -> dict:
     recent: dict[InstancePath, dict[str, str]] = {}
     if not definition:
-        for event in history:
-            fact = event.fact
-            if fact.type == "instance_added":
-                recent.pop(fact.instance, None)
-            if fact.node is not None and fact.type in {
-                "node_completed", "node_invalidated", "node_failed",
-                "node_retry_pending", "validation_rejected",
-            }:
-                recent.setdefault(fact.instance, {})[fact.node] = fact.type
+        update_node_facts(recent, history)
 
     return {
         "schemaVersion": 1, "kind": "definition" if definition else "runtime",
         "sessionId": session_id, "revision": revision,
         "instances": [
-            _instance(path, graph, None if definition else state, recent.get(path))
+            _instance(
+                path, graph, None if definition else state,
+                state.node_facts if state.node_facts is not None else recent.get(path), read_fields=read_fields,
+            )
             for path, (graph, state) in instances.items()
         ],
         "expansionLinks": [

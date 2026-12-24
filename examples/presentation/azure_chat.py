@@ -18,47 +18,6 @@ _INSTRUCTIONS = (
     "No digas que guardaste datos si la herramienta devuelve un error."
 )
 
-_REF = {
-    "type": "object", "properties": {key: {"type": "string"} for key in ("key", "entity", "scope")},
-    "required": ["key", "entity", "scope"], "additionalProperties": False,
-}
-_REVISION = {"type": "integer", "minimum": 0}
-_TOOLS = [
-    {
-        "type": "function", "name": "discover", "strict": False,
-        "description": "Consulta campos disponibles, datos requeridos, acciones y revisión.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "type": "function", "name": "provide_data", "strict": False,
-        "description": "Aporta en un lote valores comunicados por la persona.",
-        "parameters": {
-            "type": "object", "additionalProperties": False,
-            "required": ["expectedRevision", "changes"],
-            "properties": {
-                "expectedRevision": _REVISION,
-                "changes": {"type": "array", "minItems": 1, "items": {
-                    "type": "object", "additionalProperties": False,
-                    "required": ["ref", "value"], "properties": {"ref": _REF, "value": {}},
-                }},
-            },
-        },
-    },
-    {
-        "type": "function", "name": "perform_action", "strict": False,
-        "description": "Solicita una acción solo si aparece habilitada en el catálogo.",
-        "parameters": {
-            "type": "object", "additionalProperties": False,
-            "required": ["expectedRevision", "instanceId", "name"],
-            "properties": {
-                "expectedRevision": _REVISION,
-                "instanceId": {"type": "array", "items": {"type": "string"}},
-                "name": {"type": "string"},
-            },
-        },
-    },
-]
-
 
 class AzureChat:
     def __init__(
@@ -92,13 +51,14 @@ class AzureChat:
 
     async def reply(self, message: str, turn: ChatTurn) -> str:
         items = [{"role": "user", "content": message}]
+        tools = [{"type": "function", "strict": False, **item} for item in turn.definitions()]
         remaining = self._max_calls
         try:
             async with asyncio.timeout(self._deadline):
                 for _ in range(self._max_calls + 1):
                     response = await self._client.responses.create(
                         model=self._deployment, instructions=_INSTRUCTIONS, input=items,
-                        tools=_TOOLS, parallel_tool_calls=False, max_output_tokens=1024,
+                        tools=tools, parallel_tool_calls=False, max_output_tokens=1024,
                         store=False, include=["reasoning.encrypted_content"],
                     )
                     if response.status != "completed":

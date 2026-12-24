@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from business_graph import (
-    Actor, Field, FieldRef, Graph, Node, NodeResult, RetryableNodeError,
+    Actor, Field, FieldRef, Graph, MemorySessionStore, Node, NodeResult, RetryableNodeError,
     RevisionConflict, Session, Status, Transition, WaitReason,
 )
 from business_graph.persistence import GraphRef, GraphVersionUnavailable, InvalidExecutionRecord
@@ -51,6 +51,75 @@ def test_reopen_waiting_execution():
         assert completed.data["price"] == 12
         assert calls == [("quote", 1), ("confirm", 1)]
         assert await session.observe(actor=ACTOR) == completed
+
+    asyncio.run(run())
+
+
+def test_graph_projection_matches_memory_and_reads_events_only_for_legacy_snapshots():
+    class CountingStore(SerializedStore):
+        event_reads = 0
+
+        async def read_events(self, *args, **kwargs):
+            self.event_reads += 1
+            return await super().read_events(*args, **kwargs)
+
+    async def run():
+        route = FieldRef("route", "quote", "test")
+
+        async def noop(context):
+            return NodeResult()
+
+        graph = Graph(
+            initial="route",
+            nodes=(
+                Node("route", noop, (route,), safe_to_recompute=True),
+                Node("left", noop),
+                Node("confirm", noop, action="confirm"),
+                Node("right", noop, action="confirm"),
+            ),
+            transitions=(
+                Transition("route", "left", lambda data: data[route] == "left", reads=(route,)),
+                Transition("route", "right", lambda data: data[route] == "right", reads=(route,)),
+                Transition("left", "confirm"),
+            ),
+            fields=(Field("route", str),),
+            input_fields=(route,),
+        )
+        actor = Actor("person", {"confirm"}, read_fields={route}, write_fields={route})
+        registry = {V1: graph}
+        store = CountingStore()
+        durable = await Session.start_durable(V1, actor=actor, registry=registry, store=store)
+        memory = await Session.start(graph, actor=actor, store=MemorySessionStore())
+
+        async def project(session):
+            view, diagram = await session.observe_with_graph(actor=actor)
+            inspection = await session.inspect()
+            assert view.revision == diagram["revision"] == inspection["revision"]
+            assert diagram["instances"] == inspection["instances"]
+            return {node["id"]: node["state"] for node in diagram["instances"][0]["nodes"]}
+
+        for session in (durable, memory):
+            await session.provide_data(actor=actor, values={route: "left"}, expected_revision=0)
+            await session.provide_data(actor=actor, values={route: "right"}, expected_revision=1)
+
+        expected = await project(memory)
+        assert expected["left"] == "INVALIDATED"
+        assert await project(durable) == expected
+        assert store.event_reads == 0
+
+        record = await store.read(durable.id)
+        legacy = dict(record.snapshot)
+        del legacy["node_facts"]
+        store.shared.records[durable.id] = replace(record, snapshot=legacy)
+        reopened = await Session.reopen(durable.id, registry=registry, store=store)
+        assert await project(reopened) == expected
+        assert store.event_reads > 0
+
+        await reopened.perform_action(actor=actor, action="confirm", expected_revision=2)
+        assert "node_facts" in (await store.read(durable.id)).snapshot
+        reads_after_commit = store.event_reads
+        assert (await project(reopened))["left"] == "INVALIDATED"
+        assert store.event_reads == reads_after_commit
 
     asyncio.run(run())
 

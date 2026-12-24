@@ -8,6 +8,8 @@ shortTitle: Agent tools
 
 `AgentToolSet` configures `discover`, `provide_data`, and `perform_action` together. Your application supplies the authenticated `Actor` and connects to the model provider.
 
+This guide covers the development branch `main`. For the published wheel, see the [v0.2.0 agent integration guide](https://github.com/SergioReyesM24/bagentgraph/blob/v0.2.0/README.md#let-an-agent-operate-independent-executions).
+
 ## Configure the three tools
 
 | Mode | Constructor | `execution_id` |
