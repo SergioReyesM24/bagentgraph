@@ -27,7 +27,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv/Scripts/python.exe -m pip install --upgrade pip
-          .venv/Scripts/python.exe -m pip install -e '.[test,demo,azure]'
+          .venv/Scripts/python.exe -m pip install -e '.[test,demo,azure,postgres]'
       - name: Test Python and build the wheel
         run: |
           .venv/Scripts/python.exe -X dev -m pytest -q -W error
@@ -39,3 +39,4 @@ jobs:
           npx playwright install chromium
           npm run build
           npm run test:e2e
+          npm run test:e2e -- --config playwright.viewer.config.ts viewer.spec.ts

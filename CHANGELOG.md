@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Operate multiple independent graph executions from the same agent using `ExecutionTools`. Each execution has its own data, available actions, and revision.
+- Persist execution snapshots and events through the asynchronous `ExecutionStore` contract. The optional PostgreSQL adapter includes a bounded pool and explicit migrations.
+- Resume an execution on another replica using its ID and exact graph version. Conditional writes detect revision conflicts.
+- Inspect authorized executions in the opt-in read-only viewer. Activity distinguishes tool attempts, conflicts, and committed changes. Graph and Data show the execution's state and permitted values.
+- Try the two-pod reference lab with PostgreSQL and Chromium. The Python core still supports in-memory use.
+
 ## 0.1.0
 
 - Asynchronous execution of business graphs with explicit actions and revision checks.
