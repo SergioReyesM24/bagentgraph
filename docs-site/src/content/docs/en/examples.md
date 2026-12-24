@@ -6,7 +6,7 @@ group: guides
 order: 40
 ---
 
-This guide moves from a small graph to the runnable insurance, agent, and PostgreSQL examples in the repository. Install the package from the repository root before running them:
+Install the package from the repository root to run the insurance and agent examples.
 
 ```sh
 python -m pip install -e .

@@ -6,7 +6,7 @@ group: guides
 order: 40
 ---
 
-Esta guía pasa de un grafo pequeño a los ejemplos ejecutables de seguros, agentes y PostgreSQL del repositorio. Instala el paquete desde la raíz del repositorio antes de ejecutarlos:
+Instala el paquete desde la raíz del repositorio para ejecutar los ejemplos de seguros y agentes.
 
 ```sh
 python -m pip install -e .

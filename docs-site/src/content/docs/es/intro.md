@@ -1,28 +1,18 @@
 ---
 title: ¿Qué es Business Agent Graph?
-description: Descubre qué ofrece Business Agent Graph y cómo recorrer la documentación.
+description: Ejecuta grafos en Python con permisos por campo, recálculo según dependencias y sesiones con control de revisión.
 group: start
 order: 10
 shortTitle: Introducción
 lead:
-  - "Business Agent Graph es un entorno de ejecución en Python para flujos de trabajo de negocio en los que pueden colaborar personas y agentes de IA. Define un proceso como un grafo de nodos, los datos que cada nodo lee y escribe y las acciones disponibles para cada actor. El entorno valida las modificaciones, ejecuta el trabajo afectado y devuelve una vista con revisión, filtrada según los permisos del actor."
-  - "Empieza con un flujo ejecutable y sigue su recorrido por las reglas de negocio, los permisos de los actores, el acceso de los agentes y el almacenamiento duradero."
+  - "Business Agent Graph es una biblioteca asíncrona de Python que ejecuta flujos definidos como grafos. Cada nodo declara qué campos lee y escribe. Cada sesión registra los valores de los campos, las acciones disponibles y la revisión que debe indicar quien envíe un cambio."
 ---
 
-## Qué puedes construir
+## Qué hace la biblioteca
 
-- **Flujos para personas y agentes:** concede a cada actor permisos explícitos sobre campos y acciones para que colaboren en una sesión.
-- **Procesos de negocio reactivos:** declara las dependencias de cada nodo para invalidar y recalcular los resultados afectados por los cambios.
-- **Flujos compuestos:** combina grafos que comparten campos y mantiene las acciones y los resultados asociados a cada instancia.
-- **Ejecuciones duraderas:** almacena instantáneas y eventos por revisión y vuelve a abrir una ejecución con su versión de grafo registrada.
+- Valida cambios en las entradas y recalcula los resultados que dependen de ellas cuando es seguro volver a ejecutar los nodos afectados. [Grafos](./graphs)
+- Aplica los permisos sobre campos y acciones en cada solicitud. Rechaza las escrituras con una revisión obsoleta. [Sesiones](./sessions)
+- Comparte campos entre grafos y registra las acciones y los resultados de cada instancia. [Composición](./composition)
+- Almacena instantáneas y eventos por revisión. Reabre una ejecución con la versión de grafo que tiene registrada. [Persistencia](./persistence)
 
-El núcleo es una biblioteca asíncrona de Python. Los adaptadores y ejemplos opcionales añaden PostgreSQL, HTTP, React e integraciones con agentes.
-
-## Cómo usar esta documentación
-
-1. Sigue la [guía rápida](./quickstart) con una instalación de Python 3.12 o posterior.
-2. Lee [grafos](./graphs) y [sesiones](./sessions) para entender las entradas, el recálculo, los permisos y las revisiones.
-3. Elige entre las guías de [herramientas para agentes](./agent-tools), [persistencia](./persistence) y [presentación](./presentation) para tu aplicación.
-4. Consulta la [referencia de la API](./api) para ver los tipos y métodos públicos.
-
-La aplicación sigue siendo responsable de autenticar a los usuarios, calcular los permisos de cada `Actor` y comprobar quién puede acceder a cada ejecución.
+La aplicación autentica a los usuarios, asigna los permisos de cada `Actor` y comprueba quién puede acceder a cada ejecución. [Herramientas para agentes](./agent-tools)
