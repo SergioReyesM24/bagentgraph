@@ -40,7 +40,7 @@ Cada escritura de sesión necesita `expected_revision`. `RevisionConflict` indic
 
 | Módulo | API pública | Uso |
 | --- | --- | --- |
-| `business_graph.agent_tools` | `ExecutionAccess`, `Execution`, `ExecutionTools`, `AgentTools` | Vincula sesiones autorizadas a adaptadores de agente específicos de cada proveedor. |
+| `business_graph.agent_tools` | `AgentToolSet`, `ExecutionAccess`, `Execution`, `ExecutionTools`, `AgentTools` | Configura esquemas y despacho para una sesión fijada o ejecuciones elegidas por el agente. |
 | `business_graph.persistence` | `ExecutionStore`, `ExecutionRecord`, `EventRecord`, `EventCursor`, `GraphRef`, `GraphVersionUnavailable` | Implementa almacenamiento duradero y registro de versiones de grafo. |
 | `business_graph.postgres` | `PostgresExecutionStore` | Almacén opcional de ejecuciones y eventos en PostgreSQL. Instálalo con `bagentgraph[postgres]`. |
 | `business_graph.presentation` | `Presentation`, `FieldPresentation`, `present` | Da formato de documento JSON a una vista autorizada. |

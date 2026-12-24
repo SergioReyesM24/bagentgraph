@@ -6,7 +6,32 @@ order: 10
 shortTitle: Herramientas para agentes
 ---
 
-`ExecutionTools` ofrece una interfaz pequeña e independiente del proveedor para que un agente consulte, inicie y use ejecuciones de grafo independientes. La aplicación aporta la política de acceso y el `Actor` autenticado. La aplicación también se encarga de autenticar a los usuarios y conectar con el proveedor de modelos.
+`AgentToolSet` configura juntas las herramientas `discover`, `provide_data` y `perform_action`. La aplicación fija el `Actor` autenticado y establece la conexión con el proveedor de modelos.
+
+## Configura las tres herramientas
+
+| Modo | Constructor | `execution_id` |
+| --- | --- | --- |
+| La aplicación fija la sesión | `AgentToolSet.for_session(session, actor=actor, presentation=presentation)` | El esquema lo omite. El despacho rechaza una llamada que lo incluya. |
+| El agente elige la ejecución | `AgentToolSet.for_executions(access, actor=actor)` | Obligatorio en las tres llamadas. Se comprueba el acceso al destino de cada llamada. |
+
+Registra `definitions()` con el formato de funciones del proveedor. Cuando llegue una llamada, pasa el nombre de la función y el objeto JSON decodificado a `invoke()`.
+
+```python
+from business_graph.agent_tools import AgentToolSet
+
+fixed = AgentToolSet.for_session(session, actor=actor, presentation=presentation)
+targeted = AgentToolSet.for_executions(access, actor=actor)
+
+catalog = await fixed.invoke("discover", {})
+updated = await targeted.invoke("provide_data", {
+    "execution_id": execution_id,
+    "expectedRevision": revision,
+    "changes": [{"ref": {"key": "amount", "entity": "request", "scope": "input"}, "value": 120}],
+})
+```
+
+Una acción recibe `name` y `expectedRevision`. En una sesión compuesta fijada recibe también la ruta `instanceId` que aparece en el catálogo. En una sesión independiente, la acción opera sobre la instancia raíz. Las APIs Python `AgentTools` y `ExecutionTools` permanecen disponibles. Registra `list_targets()` y `start(graph_id)` de `ExecutionTools` por separado si la aplicación permite buscar o iniciar ejecuciones.
 
 ## Vincula la política de la aplicación
 

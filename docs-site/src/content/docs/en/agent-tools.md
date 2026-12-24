@@ -6,7 +6,32 @@ order: 10
 shortTitle: Agent tools
 ---
 
-`ExecutionTools` provides a small provider-independent interface for an agent to list, start, and operate independent graph executions. Your application supplies the access policy and the authenticated `Actor`. The application also handles authentication and model-provider connections.
+`AgentToolSet` configures `discover`, `provide_data`, and `perform_action` together. Your application supplies the authenticated `Actor` and connects to the model provider.
+
+## Configure the three tools
+
+| Mode | Constructor | `execution_id` |
+| --- | --- | --- |
+| Your application selects the session | `AgentToolSet.for_session(session, actor=actor, presentation=presentation)` | Omitted from the schema and rejected at dispatch. |
+| The agent selects the execution | `AgentToolSet.for_executions(access, actor=actor)` | Required on all three calls. Each call checks access to its target. |
+
+Register `definitions()` in the provider's function format and pass the function name and decoded JSON object to the asynchronous `invoke()` method.
+
+```python
+from business_graph.agent_tools import AgentToolSet
+
+fixed = AgentToolSet.for_session(session, actor=actor, presentation=presentation)
+targeted = AgentToolSet.for_executions(access, actor=actor)
+
+catalog = await fixed.invoke("discover", {})
+updated = await targeted.invoke("provide_data", {
+    "execution_id": execution_id,
+    "expectedRevision": revision,
+    "changes": [{"ref": {"key": "amount", "entity": "request", "scope": "input"}, "value": 120}],
+})
+```
+
+An action takes `name` and `expectedRevision`. In a fixed composed session, it also takes the `instanceId` path from the catalog. For independent sessions, the action applies to the root instance. The existing Python APIs `AgentTools` and `ExecutionTools` remain available. Register `list_targets()` or `start(graph_id)` from `ExecutionTools` separately if the application allows those operations.
 
 ## Bind the application policy
 

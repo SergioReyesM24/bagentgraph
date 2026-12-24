@@ -40,7 +40,7 @@ Every session write requires `expected_revision`. `RevisionConflict` means the s
 
 | Module | Public API | Use |
 | --- | --- | --- |
-| `business_graph.agent_tools` | `ExecutionAccess`, `Execution`, `ExecutionTools`, `AgentTools` | Bind independently authorized sessions to provider-specific agent adapters. |
+| `business_graph.agent_tools` | `AgentToolSet`, `ExecutionAccess`, `Execution`, `ExecutionTools`, `AgentTools` | Configure provider-neutral definitions and dispatch for fixed or explicitly selected executions. |
 | `business_graph.persistence` | `ExecutionStore`, `ExecutionRecord`, `EventRecord`, `EventCursor`, `GraphRef`, `GraphVersionUnavailable` | Implement durable storage and graph-version registration. |
 | `business_graph.postgres` | `PostgresExecutionStore` | Optional PostgreSQL execution and event store. Install with `bagentgraph[postgres]`. |
 | `business_graph.presentation` | `Presentation`, `FieldPresentation`, `present` | Format an authorized view as a JSON-friendly document. |

@@ -59,27 +59,17 @@ Run the [two-graph example](examples/agent_executions.py) from the repository ro
 python -m examples.agent_executions
 ```
 
-Construct `ExecutionTools(access, actor)` with an application-supplied `ExecutionAccess` and an authenticated actor. The access implementation lists authorized targets, starts authorized graphs, and resolves a session by ID under the actor's current access policy. The session applies its own field, action, and revision checks.
-
-| Method | Use |
-|---|---|
-| `list_targets()` | List graphs the actor can start and executions it can access. |
-| `start(graph_id)` | Start an independent execution and return its catalog, ID, and revision. |
-| `discover(execution_id)` | Read the target's current status, editable fields, and available actions. |
-| `provide_data(execution_id, changes, expected_revision=...)` | Supply values for semantic field references in the selected execution. |
-| `perform_action(execution_id, name, expected_revision=...)` | Request an available action for the selected execution. |
-
-Register these methods as functions in your agent provider's adapter. Bind the actor in application code and let the model provide the graph ID or execution ID and arguments. Convert structured field references to `FieldRef` before calling `provide_data`. If a write raises `RevisionConflict`, call `discover` for that execution and reevaluate the operation against the new revision. The example uses a deterministic agent and leaves quote confirmation to a human actor.
-
-For an adapter that receives JSON function calls, declare a schema and bind a handler for each exposed name. For example, the `provide_data` handler can translate the JSON array of changes before forwarding it to the tools already bound to the authenticated actor.
+`AgentToolSet` configures `discover`, `provide_data`, and `perform_action` for one of two modes. Use `for_session(session, actor=..., presentation=...)` when your application has selected the session. Use `for_executions(access, actor=...)` when the agent supplies `execution_id` on each call. The `actor` comes from your application in both modes.
 
 ```python
-async def provide_data(execution_id, changes, expected_revision):
-    values = {FieldRef(**change["ref"]): change["value"] for change in changes}
-    return await tools.provide_data(execution_id, values, expected_revision=expected_revision)
+from business_graph.agent_tools import AgentToolSet
+
+tools = AgentToolSet.for_executions(access, actor=actor)
+definitions = tools.definitions()  # Register these in the provider's function format.
+catalog = await tools.invoke("discover", {"execution_id": execution_id})
 ```
 
-In this example, `tools` is the application's `ExecutionTools` instance and `FieldRef` is imported from `business_graph`.
+Pass the function name and decoded JSON arguments to `invoke()`. Writes require `expectedRevision`. If a write raises `RevisionConflict`, use `discover` on the same target and reconsider the change. The existing `AgentTools` and `ExecutionTools` Python APIs remain available, including `list_targets()` and `start(graph_id)` on `ExecutionTools`. Register those separately if your agent needs to find or start executions. See the [agent tools guide](docs-site/src/content/docs/en/agent-tools.md) for both modes and their argument schemas.
 
 ### Guide when the agent starts an execution
 
