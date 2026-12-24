@@ -74,7 +74,7 @@ test("Chromium inspects real executions after a pod replacement", async ({ page,
 
   await aLink.click();
   await expect(page).toHaveURL(new RegExp(`execution=${evidence.executionA}(?:&|$)`));
-  await expect(page.getByRole("tab", { name: "Actividad" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "Grafo de ejecución" })).toBeInViewport();
   await expect(aLink).toHaveAttribute("aria-current", "true");
   await expect(bLink).toBeVisible();
   await expect(page.getByRole("region", { name: "Cronología" })).toBeVisible();
@@ -115,11 +115,11 @@ test("Chromium inspects real executions after a pod replacement", async ({ page,
   await expect(page.getByRole("button", { name: "Cambios guardados" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText(/Se resaltan los eventos asociados/)).toBeVisible();
 
-  await page.getByRole("tab", { name: "Grafo" }).click();
-  await expect(page.getByRole("heading", { name: "Recorrido" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Secciones de ejecución" }).locator('a[href="#graph"]').click();
+  await expect(page.getByRole("region", { name: "Grafo de ejecución" })).toBeInViewport();
   await expect(page.getByRole("list", { name: "Nodos y estados" })).toContainText("confirmation");
   await capture("03-grafo");
-  await page.getByRole("tab", { name: "Datos" }).click();
+  await page.getByRole("navigation", { name: "Secciones de ejecución" }).locator('a[href="#data"]').click();
   await expect(page.getByRole("row").filter({ hasText: "amount" })).toContainText(String(winningAmount));
   await expect(page.getByRole("row").filter({ hasText: "premium" })).toContainText(String(winningAmount * 2));
   await expect(page.getByText("confirmed_by", { exact: true })).toHaveCount(0);
@@ -130,7 +130,7 @@ test("Chromium inspects real executions after a pod replacement", async ({ page,
   const b = await read(`/${evidence.executionB}`) as { revision: number; fields: { ref: { key: string }; value: unknown }[] };
   expect(b.revision).toBe(evidence.unchangedB);
   expect(Object.fromEntries(b.fields.map(({ ref, value }) => [ref.key, value]))).toEqual({ amount: 80, priority: "normal" });
-  await page.getByRole("tab", { name: "Datos" }).click();
+  await page.getByRole("navigation", { name: "Secciones de ejecución" }).locator('a[href="#data"]').click();
   await expect(page.getByRole("row").filter({ hasText: "priority" })).toContainText("normal");
 
   let foreign;

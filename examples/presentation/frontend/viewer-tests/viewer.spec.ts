@@ -12,8 +12,13 @@ const detail = {
     nodes: [
       { id: "start", diagramId: "start-id", initial: true, state: "COMPLETED" },
       { id: "review", diagramId: "review-id", state: "CURRENT" },
+      { id: "manual_review", diagramId: "manual-id", state: "NOT_VISITED" },
     ],
-    transitions: [{ source: "start-id", target: "review-id", conditional: false }],
+    transitions: [
+      { source: "start-id", target: "review-id", conditional: false },
+      { source: "review-id", target: "manual-id", conditional: true },
+      { source: "manual-id", target: "start-id", conditional: false },
+    ],
   },
   fields: [{ ref, value: 42 }, { ref: { ...ref, key: "note" }, value: null }],
 };
@@ -91,19 +96,20 @@ test("el listado y sus filtros permanecen disponibles al inspeccionar y cambiar 
     url.searchParams.get("to") === "2026-12-16T23:59:59.999999Z")).toBe(true);
 
   await amber.click();
-  const panel = page.locator("aside.execution-panel");
-  await expect(panel).toBeVisible();
-  await expect(panel.getByRole("tab", { name: "Actividad" })).toHaveAttribute("aria-selected", "true");
-  await expect(panel.getByRole("heading", { name: "Ejecución", exact: true })).toBeFocused();
+  const panel = page.locator("article.execution-panel");
+  const graph = panel.getByRole("region", { name: "Grafo de ejecución" });
+  const activity = panel.getByRole("heading", { name: "Actividad reciente" });
+  await expect(graph).toBeInViewport();
+  await expect(activity).toBeVisible();
+  expect((await graph.boundingBox())!.y).toBeLessThan((await activity.boundingBox())!.y);
+  await expect(panel.getByRole("heading", { name: "Detalle de ejecución", exact: true })).toBeFocused();
   await expect(page).toHaveURL(/execution=exec-amber/);
   await expect(filters).toBeVisible();
   await expect(listing).toBeVisible();
   await expect(amber).toHaveAttribute("aria-current", "true");
   await expect(listing.getByRole("row").filter({ has: page.getByRole("link", { name: "exec-amber" }) })).toContainText("Pendiente");
 
-  await panel.getByRole("tab", { name: "Grafo" }).click();
   await expect(panel.getByRole("list", { name: "Nodos y estados" })).toContainText("review");
-  await panel.getByRole("tab", { name: "Datos" }).click();
   await expect(panel.getByText("42", { exact: true })).toBeVisible();
   await expect(filters).toBeVisible();
   await expect(listing).toBeVisible();
@@ -115,10 +121,9 @@ test("el listado y sus filtros permanecen disponibles al inspeccionar y cambiar 
   await expect(page).toHaveURL(/execution=exec-blue/);
   await expect(blue).toHaveAttribute("aria-current", "true");
   await expect(amber).not.toHaveAttribute("aria-current", "true");
-  await expect(panel.getByRole("tab", { name: "Actividad" })).toHaveAttribute("aria-selected", "true");
-  await panel.getByRole("tab", { name: "Datos" }).click();
+  await expect(graph).toBeInViewport();
   await expect(panel.getByText("80", { exact: true })).toBeVisible();
-  await panel.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
+  await page.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
   await expect(panel).toHaveCount(0);
   await expect(page).not.toHaveURL(/execution=/);
   await expect(listing).toBeVisible();
@@ -128,10 +133,10 @@ test("el listado y sus filtros permanecen disponibles al inspeccionar y cambiar 
 test("el enlace directo y el historial del navegador conservan la selección", async ({ page }) => {
   await mockViewer(page);
   await page.goto("/viewer.html?execution=exec-amber");
-  const panel = page.locator("aside.execution-panel");
-  await expect(panel.getByRole("tab", { name: "Actividad" })).toHaveAttribute("aria-selected", "true");
+  const panel = page.locator("article.execution-panel");
+  await expect(panel.getByRole("region", { name: "Grafo de ejecución" })).toBeInViewport();
   await expect(page.getByRole("link", { name: "exec-amber" })).toHaveAttribute("aria-current", "true");
-  await panel.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
+  await page.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
   await expect(panel).toHaveCount(0);
   await expect(page).not.toHaveURL(/execution=/);
 
@@ -145,14 +150,61 @@ test("el enlace directo y el historial del navegador conservan la selección", a
   await page.goForward();
   await expect(page).toHaveURL(/execution=exec-amber/);
   await expect(page.getByRole("link", { name: "exec-amber" })).toHaveAttribute("aria-current", "true");
-  await panel.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
+  await page.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
   await expect(panel).toHaveCount(0);
+});
+
+test("un enlace directo a datos se resuelve al cargar la ejecución", async ({ page }) => {
+  await mockViewer(page);
+  await page.goto("/viewer.html?execution=exec-amber#data");
+  await expect(page.getByRole("heading", { name: "Datos guardados" })).toBeInViewport();
+  await expect(page.getByRole("link", { name: "exec-amber" })).toHaveAttribute("aria-current", "true");
+});
+
+test("actualizar la ejecución consulta también su actividad", async ({ page }) => {
+  const requests = await mockViewer(page);
+  await page.goto("/viewer.html?execution=exec-amber");
+  await expect(page.getByRole("region", { name: "Cronología" })).toBeVisible();
+  const count = (suffix: string) => requests.filter(url => url.pathname.endsWith(suffix)).length;
+  const initialDetail = count("/exec-amber");
+  const initialActivity = count("/exec-amber/activity");
+  await page.getByRole("button", { name: "Actualizar ejecución" }).click();
+  await expect.poll(() => count("/exec-amber")).toBe(initialDetail + 1);
+  await expect.poll(() => count("/exec-amber/activity")).toBe(initialActivity + 1);
+});
+
+test("seleccionar un nodo actualiza su inspector en escritorio y móvil", async ({ page }) => {
+  await mockViewer(page);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/viewer.html?execution=exec-amber");
+    const graph = page.getByRole("region", { name: "Grafo de ejecución" });
+    const inspector = page.getByRole("region", { name: "Inspección del nodo seleccionado" });
+    const current = graph.getByRole("button", { name: "Inspeccionar nodo review", exact: true });
+    await expect(current).toHaveAttribute("aria-pressed", "true");
+    await expect(inspector.getByText("review", { exact: true })).toBeVisible();
+
+    const manual = graph.getByRole("button", { name: "Inspeccionar nodo manual_review", exact: true });
+    await manual.focus();
+    await page.keyboard.press("Enter");
+    await expect(manual).toHaveAttribute("aria-pressed", "true");
+    await expect(current).toHaveAttribute("aria-pressed", "false");
+    await expect(inspector.getByText("manual_review", { exact: true })).toBeVisible();
+    await expect(inspector.getByText("Condicional", { exact: true })).toBeVisible();
+    await expect(inspector.getByText("start", { exact: true })).toBeVisible();
+
+    if (width === 390) {
+      await graph.getByRole("link", { name: "Ver detalle del nodo" }).click();
+      await expect(inspector).toBeFocused();
+      await expect(inspector).toBeInViewport();
+    }
+  }
 });
 
 test("actividad pagina solo al pedirlo y distingue el conflicto del cambio guardado", async ({ page }) => {
   const requests = await mockViewer(page);
   await page.goto("/viewer.html?execution=exec-amber");
-  const panel = page.locator("aside.execution-panel");
+  const panel = page.locator("article.execution-panel");
   const chronology = panel.getByRole("region", { name: "Cronología" });
   await expect(chronology.getByText("Conflicto", { exact: true })).toBeVisible();
   const conflict = chronology.locator(".activity-item").filter({ hasText: "Conflicto" });
@@ -185,38 +237,44 @@ test("actividad pagina solo al pedirlo y distingue el conflicto del cambio guard
   await expect(event).toBeVisible();
 });
 
-test("grafo y datos responden al teclado en pantalla estrecha", async ({ page }) => {
+test("en móvil se leen las ramas y se navega a actividad y datos con teclado", async ({ page }) => {
   await mockViewer(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/viewer.html?execution=exec-amber");
-  const panel = page.locator("aside.execution-panel");
-  const activity = panel.getByRole("tab", { name: "Actividad" });
-  await expect(activity).toBeVisible();
+  const panel = page.locator("article.execution-panel");
+  const graph = panel.getByRole("region", { name: "Grafo de ejecución" });
+  const sections = page.getByRole("navigation", { name: "Secciones de ejecución" });
+  await expect(graph).toBeInViewport();
   const panelBounds = await panel.boundingBox();
   expect(panelBounds).not.toBeNull();
   expect(panelBounds!.x + panelBounds!.width).toBeLessThanOrEqual(390);
-  await activity.focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(panel.getByRole("tab", { name: "Grafo" })).toBeFocused();
-  await expect(panel.getByRole("tab", { name: "Grafo" })).toHaveAttribute("aria-selected", "true");
-  await expect(panel.getByRole("list", { name: "Nodos y estados" })).toContainText("review");
-  await page.keyboard.press("End");
-  await expect(panel.getByRole("tab", { name: "Datos" })).toHaveAttribute("aria-selected", "true");
+  const nodes = graph.getByRole("list", { name: "Nodos y estados" });
+  await expect(nodes).toBeVisible();
+  const branch = nodes.getByRole("list", { name: "Transiciones desde review" });
+  await expect(branch).toContainText("manual_review");
+  await expect(branch).toContainText(/condicional/i);
+  await expect(nodes.getByRole("list", { name: "Transiciones desde manual_review" })).toContainText("start");
+  await sections.locator('a[href="#activity"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("heading", { name: "Actividad reciente" })).toBeInViewport();
+  await sections.locator('a[href="#data"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("heading", { name: "Datos guardados" })).toBeInViewport();
   await expect(panel.getByText("42", { exact: true })).toBeVisible();
   await expect(panel.getByText("null", { exact: true })).toBeVisible();
-  await page.keyboard.press("Home");
-  await expect(activity).toBeFocused();
-  await page.keyboard.press("ArrowLeft");
-  await expect(panel.getByRole("tab", { name: "Datos" })).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  await panel.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
+  await sections.locator('a[href="#listing"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Ejecuciones", exact: true })).toBeInViewport();
+  await expect(page).toHaveURL(/execution=exec-amber/);
+  await page.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
   await expect(page.getByRole("link", { name: "exec-amber" })).toBeVisible();
 });
 
 test("historial confirmado disponible cuando fallan las trazas", async ({ page }) => {
   await mockViewer(page, { unavailable: true });
   await page.goto("/viewer.html?execution=exec-amber");
-  const panel = page.locator("aside.execution-panel");
+  const panel = page.locator("article.execution-panel");
   await expect(panel.getByText("Las trazas no están disponibles.", { exact: false })).toBeVisible();
   await expect(panel.getByText("Campo aportado")).toBeVisible();
 });
@@ -224,7 +282,7 @@ test("historial confirmado disponible cuando fallan las trazas", async ({ page }
 test("una confirmación lleva a los cambios guardados de su revisión", async ({ page }) => {
   const requests = await mockViewer(page, { linked: true });
   await page.goto("/viewer.html?execution=exec-amber");
-  const panel = page.locator("aside.execution-panel");
+  const panel = page.locator("article.execution-panel");
   await panel.getByRole("button", { name: /r3/ }).click();
   await expect(panel.getByRole("button", { name: "Cambios guardados" })).toHaveAttribute("aria-pressed", "true");
   await expect(panel.getByText("Campo aportado")).toBeVisible();
