@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, ReactNode } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { refKey } from "./contract";
 import type { Json, Ref } from "./contract";
@@ -163,7 +163,7 @@ function PageEnd({ more, pending, error, load }: {
   </div>;
 }
 
-function ListingResults({ url, onOpen }: { url: string; onOpen: (id: string) => void }) {
+function ListingResults({ url, selected, onOpen }: { url: string; selected: string | null; onOpen: (id: string) => void }) {
   const initial = useResource<Page<Execution>>(url);
   const more = useMore<Execution, Page<Execution>>(url, initial.data);
   if (initial.loading) return <Message kind="loading">Cargando ejecuciones…</Message>;
@@ -173,14 +173,14 @@ function ListingResults({ url, onOpen }: { url: string; onOpen: (id: string) => 
   return <section className="surface" aria-label="Listado">
     <div className="table-scroll"><table>
       <thead><tr><th>Ejecución</th><th>Grafo</th><th>Estado</th><th>Revisión</th><th>Última actividad</th></tr></thead>
-      <tbody>{items.map(row => <tr key={row.id}>
-        <td><a className="run-link" href={urlFor("/viewer.html", { execution: row.id })} onClick={event => {
+      <tbody>{items.map(row => <tr key={row.id} className={selected === row.id ? "is-selected" : undefined}>
+        <td><a className="run-link" title={row.id} data-execution-id={row.id} aria-current={selected === row.id ? "true" : undefined} href={executionUrl(row.id)} onClick={event => {
           if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
             event.preventDefault();
             onOpen(row.id);
           }
         }}>{row.id}<span aria-hidden="true">↗</span></a></td>
-        <td><strong>{row.graph}</strong> <span className="version">v{row.version}</span></td>
+        <td><strong title={row.graph}>{row.graph}</strong> <span className="version">v{row.version}</span></td>
         <td><Badge value={row.status} /></td>
         <td><span className="mono">r{row.revision}</span></td>
         <td className="muted"><time dateTime={row.lastActivity}>{time.format(new Date(row.lastActivity))}</time></td>
@@ -190,9 +190,9 @@ function ListingResults({ url, onOpen }: { url: string; onOpen: (id: string) => 
   </section>;
 }
 
-function Listing({ draft, setDraft, filters, setFilters, onOpen }: {
+function Listing({ draft, setDraft, filters, setFilters, selected, onOpen }: {
   draft: Filters; setDraft: (value: Filters) => void; filters: Filters;
-  setFilters: (value: Filters) => void; onOpen: (id: string) => void;
+  setFilters: (value: Filters) => void; selected: string | null; onOpen: (id: string) => void;
 }) {
   const [refresh, setRefresh] = useState(0);
   const url = urlFor(ROOT, {
@@ -208,7 +208,7 @@ function Listing({ draft, setDraft, filters, setFilters, onOpen }: {
   };
   return <>
     <header className="page-heading">
-      <div><h1>Ejecuciones</h1><p>Consulta el estado y la actividad de tus grafos.</p></div>
+      <div><h1 tabIndex={-1}>Ejecuciones</h1></div>
       <button className="button" onClick={() => setRefresh(value => value + 1)}><span aria-hidden="true">↻</span> Actualizar</button>
     </header>
     <form className="filter-bar surface" onSubmit={submit} aria-label="Filtrar ejecuciones">
@@ -227,15 +227,16 @@ function Listing({ draft, setDraft, filters, setFilters, onOpen }: {
         }}>Limpiar</button>}
       </div>
     </form>
-    <ListingResults key={url + ":" + refresh} url={url} onOpen={onOpen} />
+    <ListingResults key={url + ":" + refresh} url={url} selected={selected} onOpen={onOpen} />
   </>;
 }
 
 function ActivityRows({ url, onRefresh, linked, follow }: {
-  url: string; onRefresh: () => void; linked: string | null; follow: (operation: string, revision: number) => void;
+  url: string; onRefresh: () => void; linked: string | null; follow: (operation: string | null, revision: number) => void;
 }) {
   const initial = useResource<ActivityPage>(url);
   const more = useMore<Activity, ActivityPage>(url, initial.data);
+  const [expanded, setExpanded] = useState<string | null>(null);
   if (initial.loading) return <Message kind="loading">Cargando actividad…</Message>;
   if (initial.error) return <Message kind="error">{initial.error}</Message>;
   const page = more.page;
@@ -246,23 +247,45 @@ function ActivityRows({ url, onRefresh, linked, follow }: {
       La fuente de actividad cambió. <button className="button button--plain" onClick={onRefresh}>Actualizar actividad</button>
     </div>}
     {page && page.items.length > 0 ? <section className="surface" aria-label="Cronología">
-      <div className="table-scroll"><table className="timeline">
-        <thead><tr><th>Hora</th><th>Tipo</th><th>Operación</th><th>Actor</th><th>Resultado</th><th>Revisión</th></tr></thead>
-        <tbody>{page.items.map(row => <tr key={row.id} className={linked && linked === row.operationId && row.type === "committed" ? "linked-event" : undefined}>
-          <td className="muted"><time dateTime={row.timestamp}>{time.format(new Date(row.timestamp))}</time></td>
-          <td><span className={`source source--${row.type}`}>{row.type === "attempt" ? "Intento" : "Evento"}</span></td>
-          <td><strong title={row.name}>{label(row.name)}</strong>
-            {row.fields?.length > 0 && <span className="event-fields">{row.fields.map(fieldLabel).join(", ")}</span>}</td>
-          <td className="actor-label">{row.actor || "—"}</td>
-          <td><Badge value={row.type === "committed" ? "committed" : row.outcome} /></td>
-          <td>{row.type === "committed" && row.revision !== null ? <span className="mono">r{row.revision}</span> :
-            row.confirmedRevision != null && row.operationId ? <button className="inline-link mono" onClick={() => follow(row.operationId!, row.confirmedRevision!)}>
-              r{row.confirmedRevision} ↗<span className="sr-only"> Ver cambios guardados</span>
-            </button> :
-              row.expectedRevision != null && row.actualRevision != null ?
-                <span className="mono" title="Revisión esperada → revisión encontrada">r{row.expectedRevision} → r{row.actualRevision}</span> : "—"}</td>
-        </tr>)}</tbody>
-      </table></div>
+      <ul className="activity-list">{page.items.map(row => {
+        const open = expanded === row.id;
+        const inspectionId = `activity-inspection-${row.id}`;
+        const isLinked = linked !== null && linked === row.operationId && row.type === "committed";
+        return <li key={row.id} className={`activity-item${isLinked ? " linked-event" : ""}`}>
+          <div className="activity-row">
+            <span className={`source source--${row.type}`}>{row.type === "attempt" ? "Intento" : "Evento"}</span>
+            <strong title={row.name}>{label(row.name)}</strong>
+            <Badge value={row.type === "committed" ? "committed" : row.outcome} />
+          </div>
+          <div className="activity-meta">
+            <time className="muted" dateTime={row.timestamp}>{time.format(new Date(row.timestamp))}</time>
+            <span className="actor-label">{row.actor || "—"}</span>
+            {row.type === "committed" && row.revision !== null ? <span className="mono">r{row.revision}</span> :
+              row.confirmedRevision != null && row.operationId ? <button className="inline-link mono" onClick={() => follow(row.operationId, row.confirmedRevision!)}>
+                r{row.confirmedRevision} ↗<span className="sr-only"> Ver cambios guardados</span>
+              </button> :
+                row.expectedRevision != null && row.actualRevision != null ?
+                  <span className="mono" title="Revisión esperada → revisión encontrada">r{row.expectedRevision} → r{row.actualRevision}</span> : null}
+            <button className="activity-expand inline-link" aria-expanded={open} aria-controls={inspectionId}
+              aria-label={`Inspeccionar ${row.type === "attempt" ? "intento" : "evento"}: ${label(row.name)}`}
+              onClick={() => setExpanded(open ? null : row.id)}>{open ? "Ocultar detalles" : "Inspeccionar"}</button>
+          </div>
+          <div id={inspectionId} className="activity-inspection" hidden={!open}>
+            <dl>
+              <div><dt>Operación</dt><dd className="mono">{row.operationId || "—"}</dd></div>
+              {row.type === "attempt" && <>
+                <div><dt>Revisión esperada</dt><dd className="mono">{row.expectedRevision == null ? "—" : `r${row.expectedRevision}`}</dd></div>
+                <div><dt>Revisión encontrada</dt><dd className="mono">{row.actualRevision == null ? "—" : `r${row.actualRevision}`}</dd></div>
+                <div><dt>Revisión confirmada</dt><dd className="mono">{row.confirmedRevision == null ? "—" : `r${row.confirmedRevision}`}</dd></div>
+              </>}
+              <div><dt>Campos</dt><dd>{row.fields?.length ? row.fields.map(fieldLabel).join(", ") : "—"}</dd></div>
+            </dl>
+            {row.type === "attempt" && row.actualRevision != null && <button className="inline-link" onClick={() => follow(null, row.actualRevision!)}>
+              Ver historial hasta r{row.actualRevision}
+            </button>}
+          </div>
+        </li>;
+      })}</ul>
       <PageEnd more={page.refreshRequired ? null : page.nextCursor} pending={more.pending} error={more.error} load={() => void more.load()} />
     </section> : <Message>No hay actividad para este filtro.</Message>}
   </>;
@@ -270,7 +293,7 @@ function ActivityRows({ url, onRefresh, linked, follow }: {
 
 function ActivityPanel({ id, revision }: { id: string; revision: number }) {
   const [filter, setFilter] = useState<ActivityFilter>("all");
-  const [linked, setLinked] = useState<{ operation: string; revision: number } | null>(null);
+  const [linked, setLinked] = useState<{ operation: string | null; revision: number } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const url = urlFor(`${ROOT}/${encodeURIComponent(id)}/activity`, { type: filter, revision: linked?.revision ?? revision });
   const options = [["all", "Todo"], ["attempts", "Intentos"], ["committed", "Cambios guardados"]] as const;
@@ -281,9 +304,11 @@ function ActivityPanel({ id, revision }: { id: string; revision: number }) {
           setLinked(null); setFilter(kind);
         }}>{text}</button>)}
       </div>
-      <span className="muted">Hasta la revisión <span className="mono">{revision}</span></span>
+      <span className="muted">Hasta la revisión <span className="mono">{linked?.revision ?? revision}</span></span>
     </div>
-    {linked && <p className="notice" role="status">Se resaltan los eventos de la operación seleccionada al aparecer en el historial. <button className="button button--plain" onClick={() => setLinked(null)}>Ver revisión actual</button></p>}
+    {linked && <p className="notice" role="status">{linked.operation
+      ? "Se resaltan los eventos asociados a la operación seleccionada."
+      : `Historial hasta r${linked.revision}. La revisión encontrada no identifica una operación asociada.`} <button className="button button--plain" onClick={() => setLinked(null)}>Ver revisión actual</button></p>}
     <ActivityRows key={url + ":" + refresh} url={url} linked={linked?.operation ?? null} follow={(operation, confirmedRevision) => {
       setLinked({ operation, revision: confirmedRevision }); setFilter("committed");
     }} onRefresh={() => setRefresh(value => value + 1)} />
@@ -364,17 +389,23 @@ function DataPanel({ detail }: { detail: Detail }) {
   </section>;
 }
 
-function ExecutionDetail({ id, onBack }: { id: string; onBack: () => void }) {
+function ExecutionDetail({ id, onClose, headingRef }: {
+  id: string; onClose: () => void; headingRef: RefObject<HTMLHeadingElement | null>;
+}) {
   const [refresh, setRefresh] = useState(0);
   const [tab, setTab] = useState<Tab>("Actividad");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   return <>
-    <button className="back-button" onClick={onBack}><span aria-hidden="true">←</span> Volver a ejecuciones</button>
-    <header className="page-heading detail-heading">
-      <div><h1>Ejecución</h1><p className="mono execution-id">{id}</p></div>
-      <button className="button" onClick={() => setRefresh(value => value + 1)}><span aria-hidden="true">↻</span> Actualizar</button>
+    <header className="panel-heading">
+      <div><h2 ref={headingRef} tabIndex={-1}>Ejecución</h2><p className="mono execution-id">{id}</p></div>
+      <div className="panel-actions">
+        <button className="button" aria-label="Actualizar ejecución" title="Actualizar ejecución" onClick={() => setRefresh(value => value + 1)}><span aria-hidden="true">↻</span></button>
+        <button className="button panel-close" aria-label="Cerrar detalle de ejecución" title="Cerrar detalle de ejecución" onClick={onClose}><span aria-hidden="true">×</span></button>
+      </div>
     </header>
-    <DetailContent key={refresh} id={id} tab={tab} changeTab={setTab} tabRefs={tabRefs.current} />
+    <div className="panel-body">
+      <DetailContent key={refresh} id={id} tab={tab} changeTab={setTab} tabRefs={tabRefs.current} />
+    </div>
   </>;
 }
 
@@ -408,7 +439,7 @@ function DetailContent({ id, tab, changeTab, tabRefs }: {
         ref={element => { tabRefs[index] = element; }} onClick={() => changeTab(item)}
         onKeyDown={event => moveTab(event, index)}>{item}</button>)}
     </div>
-    {tabs.map((item, index) => <div key={item} role="tabpanel" tabIndex={0} id={`panel-${index}`} aria-labelledby={`tab-${index}`} hidden={tab !== item}>
+    {tabs.map((item, index) => <div className="detail-tabpanel" key={item} role="tabpanel" tabIndex={0} id={`panel-${index}`} aria-labelledby={`tab-${index}`} hidden={tab !== item}>
       {item === "Actividad" && <ActivityPanel id={id} revision={detail.revision} />}
       {item === "Grafo" && <GraphPanel detail={detail} />}
       {item === "Datos" && <DataPanel detail={detail} />}
@@ -418,32 +449,70 @@ function DetailContent({ id, tab, changeTab, tabRefs }: {
 
 const urlSelection = () => new URLSearchParams(window.location.search).get("execution");
 
+function executionUrl(id: string | null) {
+  const url = new URL(window.location.href);
+  if (id === null) url.searchParams.delete("execution");
+  else url.searchParams.set("execution", id);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 function Viewer() {
   const [selected, setSelected] = useState(urlSelection);
   const [draft, setDraft] = useState(emptyFilters);
   const [filters, setFilters] = useState(emptyFilters);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const previousSelection = useRef<string | null>(null);
   useEffect(() => {
     const pop = () => setSelected(urlSelection());
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
   }, []);
-  function navigate(id: string | null) {
-    window.history.pushState(null, "", urlFor("/viewer.html", { execution: id ?? undefined }));
+  useEffect(() => {
+    const previous = previousSelection.current;
+    if (selected) headingRef.current?.focus();
+    else if (previous) {
+      const links = document.querySelectorAll<HTMLAnchorElement>(".run-link");
+      const link = Array.from(links).find(element => element.dataset.executionId === previous);
+      (link ?? document.querySelector<HTMLElement>(".listing-pane h1"))?.focus();
+    }
+    previousSelection.current = selected;
+  }, [selected]);
+  function open(id: string) {
+    if (id === selected) return;
+    const depth = selected ? window.history.state?.viewerListDepth : 0;
+    window.history.pushState(
+      typeof depth === "number" ? { viewerListDepth: depth + 1 } : null,
+      "", executionUrl(id),
+    );
     setSelected(id);
-    window.scrollTo(0, 0);
+  }
+  function close() {
+    if (!selected) return;
+    const depth = window.history.state?.viewerListDepth;
+    if (typeof depth === "number" && depth > 0) window.history.go(-depth);
+    else {
+      window.history.replaceState(window.history.state, "", executionUrl(null));
+      setSelected(null);
+    }
   }
 
   return <div className="console-layout">
     <aside className="rail">
-      <a className="brand" href="/viewer.html" onClick={event => { event.preventDefault(); navigate(null); }}>
+      <a className="brand" href="/viewer.html" onClick={event => { event.preventDefault(); close(); }}>
         <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span><span>BAgentGraph</span>
       </a>
       <nav aria-label="Navegación principal"><a href="/viewer.html" className="nav-active" aria-current="page"
-        onClick={event => { event.preventDefault(); navigate(null); }}><span aria-hidden="true">▤</span> Ejecuciones</a></nav>
+        onClick={event => { event.preventDefault(); close(); }}><span aria-hidden="true">▤</span> Ejecuciones</a></nav>
     </aside>
     <main>
-      {selected ? <ExecutionDetail key={selected} id={selected} onBack={() => navigate(null)} /> :
-        <Listing draft={draft} setDraft={setDraft} filters={filters} setFilters={setFilters} onOpen={navigate} />}
+      <div className={`viewer-workspace${selected ? " viewer-workspace--selected" : ""}`}>
+        <div className="listing-pane">
+          <Listing draft={draft} setDraft={setDraft} filters={filters} setFilters={setFilters} selected={selected} onOpen={open} />
+        </div>
+        {selected && <aside className="execution-panel" aria-label="Detalle de ejecución">
+          <ExecutionDetail key={selected} id={selected} onClose={close} headingRef={headingRef} />
+        </aside>}
+      </div>
     </main>
   </div>;
 }
