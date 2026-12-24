@@ -7,7 +7,8 @@ from business_graph import (
     Actor, Field, FieldRef, Graph, MemorySessionStore, Node, NodeContext, NodeResult,
     RevisionConflict, Session, Transition,
 )
-from business_graph.agent_tools import Execution, ExecutionCatalog, ExecutionTools
+from business_graph.agent_tools import AgentToolSet, Execution, ExecutionCatalog, ExecutionTools
+from business_graph.fields import field_identity
 from business_graph.presentation import Presentation
 
 
@@ -105,28 +106,38 @@ class DemoAccess:
 
 async def run_demo() -> dict:
     access = DemoAccess()
-    agent = ExecutionTools(access, AGENT)
-    human = ExecutionTools(access, HUMAN)
-    available = {graph["id"] for graph in (await agent.list_targets())["graphs"]}
+    lifecycle = ExecutionTools(access, AGENT)
+    agent = AgentToolSet.for_executions(access, actor=AGENT)
+    available = {graph["id"] for graph in (await lifecycle.list_targets())["graphs"]}
     if not {QUOTE, REVIEW} <= available:
         raise RuntimeError("The agent needs access to both demo graphs")
-    quote = await agent.start(QUOTE)
-    review = await agent.start(REVIEW)
+    quote = await lifecycle.start(QUOTE)
+    review = await lifecycle.start(REVIEW)
     quote_id, review_id = quote["sessionId"], review["sessionId"]
-    quote = await agent.provide_data(quote_id, {AMOUNT: 120}, expected_revision=quote["revision"])
-    review = await agent.provide_data(review_id, {AMOUNT: 80}, expected_revision=review["revision"])
-    review = await agent.perform_action(review_id, "triage", expected_revision=review["revision"])
+    quote = await agent.invoke("provide_data", {"execution_id": quote_id, **_edit(120, quote["revision"])})
+    review = await agent.invoke("provide_data", {"execution_id": review_id, **_edit(80, review["revision"])})
+    review = await agent.invoke("perform_action", {
+        "execution_id": review_id, "name": "triage", "expectedRevision": review["revision"],
+    })
 
-    await human.provide_data(quote_id, {AMOUNT: 125}, expected_revision=quote["revision"])
+    target = await access.resolve(quote_id, actor=HUMAN)
+    if target is None:
+        raise RuntimeError("The customer needs access to the quote")
+    human = AgentToolSet.for_session(target.session, actor=HUMAN, presentation=target.presentation)
+    await human.invoke("provide_data", _edit(125, quote["revision"]))
     try:
-        await agent.provide_data(quote_id, {AMOUNT: 130}, expected_revision=quote["revision"])
+        await agent.invoke("provide_data", {"execution_id": quote_id, **_edit(130, quote["revision"])})
     except RevisionConflict:
-        quote = await agent.discover(quote_id)
+        quote = await agent.invoke("discover", {"execution_id": quote_id})
     else:
         raise RuntimeError("The stale quote update should return a conflict")
 
-    quote = await human.perform_action(quote_id, "confirm_quote", expected_revision=quote["revision"])
+    quote = await human.invoke("perform_action", {"name": "confirm_quote", "expectedRevision": quote["revision"]})
     return {"quote": quote, "review": review, "conflictRecovered": True}
+
+
+def _edit(amount: int, revision: int) -> dict:
+    return {"expectedRevision": revision, "changes": [{"ref": field_identity(AMOUNT), "value": amount}]}
 
 
 if __name__ == "__main__":

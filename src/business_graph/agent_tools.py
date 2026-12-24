@@ -5,8 +5,10 @@ from __future__ import annotations
 from asyncio import CancelledError, current_task
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 from time import monotonic
 from typing import Protocol, TypedDict
 from uuid import uuid4
@@ -233,3 +235,115 @@ class AgentTools:
             "status": result["status"], "instances": result["instances"],
             "fields": fields, "actions": result["actions"], "issues": result["issues"],
         }
+
+
+def _object_schema(properties: dict) -> dict:
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+_TEXT = {"type": "string", "pattern": r"\S"}
+_REVISION = {"type": "integer", "minimum": 0}
+_FIELD = _object_schema(dict.fromkeys(("key", "entity", "scope"), _TEXT))
+_CHANGES = {"type": "array", "minItems": 1, "items": _object_schema({"ref": _FIELD, "value": {}})}
+
+
+def _arguments_match(value: object, schema: dict) -> bool:
+    """Check the JSON Schema subset used by this module's argument definitions."""
+    match schema.get("type"):
+        case "object":
+            properties = schema["properties"]
+            return (isinstance(value, dict) and value.keys() == properties.keys()
+                    and all(_arguments_match(value[key], rule) for key, rule in properties.items()))
+        case "array":
+            return (isinstance(value, list) and len(value) >= schema.get("minItems", 0)
+                    and all(_arguments_match(item, schema["items"]) for item in value))
+        case "string":
+            return isinstance(value, str) and re.search(schema["pattern"], value) is not None
+        case "integer":
+            return type(value) is int and value >= schema["minimum"]
+        case None:
+            return True  # A field value is validated by its graph after dispatch.
+        case _:
+            raise ValueError("Unsupported tool argument schema")
+
+
+def _field_changes(items: list[dict]) -> dict[FieldRef, object]:
+    try:
+        changes = {FieldRef(**item["ref"]): item["value"] for item in items}
+    except ValueError as error:
+        raise InvalidInput("Invalid field reference") from error
+    if len(changes) != len(items):
+        raise InvalidInput("Duplicate field reference")
+    return changes
+
+
+class AgentToolSet:
+    """Register and dispatch the three common tools without a provider SDK."""
+
+    def __init__(self, tools: AgentTools | ExecutionTools) -> None:
+        self._tools = tools
+        target = {"execution_id": _TEXT} if isinstance(tools, ExecutionTools) else {}
+        action = {"name": _TEXT, "expectedRevision": _REVISION}
+        if isinstance(tools, AgentTools) and isinstance(tools._session, ComposedSession):
+            action["instanceId"] = {"type": "array", "items": _TEXT}
+        self._definitions = {
+            "discover": {
+                "description": "Read editable fields, available actions, and the current revision.",
+                "parameters": _object_schema(target),
+            },
+            "provide_data": {
+                "description": "Supply a batch of field values at the expected revision.",
+                "parameters": _object_schema({**target, "expectedRevision": _REVISION, "changes": _CHANGES}),
+            },
+            "perform_action": {
+                "description": "Request an available action at the expected revision.",
+                "parameters": _object_schema({**target, **action}),
+            },
+        }
+
+    @classmethod
+    def for_session(
+        cls, session: Session | ComposedSession, *, actor: Actor, presentation: Presentation,
+    ) -> AgentToolSet:
+        return cls(AgentTools(session, actor, presentation))
+
+    @classmethod
+    def for_executions(
+        cls, access: ExecutionAccess, *, actor: Actor, activity_sink: Callable[[ToolActivity], None] | None = None,
+    ) -> AgentToolSet:
+        return cls(ExecutionTools(access, actor, activity_sink=activity_sink))
+
+    def definitions(self) -> list[dict]:
+        """Return provider-neutral function definitions with JSON Schema parameters."""
+        return [{"name": name, **deepcopy(definition)} for name, definition in self._definitions.items()]
+
+    async def invoke(self, name: str, arguments: dict) -> dict:
+        """Dispatch one decoded JSON argument object under the configured actor."""
+        definition = self._definitions.get(name)
+        if definition is None:
+            raise InvalidInput("Unknown tool")
+        if not _arguments_match(arguments, definition["parameters"]):
+            raise InvalidInput("Arguments do not match the tool definition")
+
+        tools = self._tools
+        if isinstance(tools, ExecutionTools):
+            execution_id = arguments["execution_id"]
+            if name == "discover":
+                return await tools.discover(execution_id)
+            if name == "provide_data":
+                return await tools.provide_data(
+                    execution_id, _field_changes(arguments["changes"]), expected_revision=arguments["expectedRevision"],
+                )
+            return await tools.perform_action(
+                execution_id, arguments["name"], expected_revision=arguments["expectedRevision"],
+            )
+
+        if name == "discover":
+            return await tools.discover()
+        if name == "provide_data":
+            return await tools.provide_data(
+                _field_changes(arguments["changes"]), expected_revision=arguments["expectedRevision"],
+            )
+        return await tools.perform_action(
+            tuple(arguments.get("instanceId", ())), arguments["name"], expected_revision=arguments["expectedRevision"],
+        )
