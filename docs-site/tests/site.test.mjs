@@ -65,3 +65,20 @@ test('Python and shell snippets include distinct syntax colors in both themes', 
     }
   }
 });
+
+test('Python call sites use the function color without recoloring callback references', async () => {
+  const graphs = await read('en/graphs/index.html');
+  const quickstart = await read('en/quickstart/index.html');
+  const tokenStyle = (html, token) =>
+    [...html.matchAll(/<span style="([^"]+)">([^<]*)<\/span>/g)]
+      .find(([, , content]) => content.trim() === token)?.[1];
+  const functionStyle = tokenStyle(graphs, 'location');
+  assert.match(functionStyle, /--shiki-light:#[\da-f]{6};--shiki-dark:#[\da-f]{6}/i);
+  for (const name of ['NodeResult', 'Graph', 'Node', 'Transition']) {
+    assert.equal(tokenStyle(graphs, name), functionStyle, name);
+  }
+  assert.equal(tokenStyle(quickstart, 'provide_data'), functionStyle);
+  const callback = tokenStyle(graphs, ', location,');
+  assert.ok(callback);
+  assert.notEqual(callback, functionStyle);
+});
