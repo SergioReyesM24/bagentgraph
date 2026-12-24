@@ -1,10 +1,12 @@
-# BAgentGraph
+# <img src="docs-site/src/assets/brand.svg" width="36" height="36" alt=""> BAgentGraph
 
 **Business graphs for people and agents.**
 
 Define business workflows as Python graphs and let people and agents work on the same session. Nodes declare the fields they read and produce. The runtime validates edits, recalculates affected results, and checks whether each action is available to the actor requesting it.
 
 The reference demo combines home and life insurance. A shared field appears once, each product applies its own rules, and the user confirms each quote separately.
+
+The [documentation site](docs-site/README.md) includes a quickstart, guides, and API reference in English and Spanish.
 
 ## Quick start
 

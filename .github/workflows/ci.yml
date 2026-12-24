@@ -20,9 +20,11 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: ">=22.19.0 <23"
           cache: npm
-          cache-dependency-path: examples/presentation/frontend/package-lock.json
+          cache-dependency-path: |
+            docs-site/package-lock.json
+            examples/presentation/frontend/package-lock.json
       - name: Install Python dependencies
         run: |
           python -m venv .venv
@@ -40,3 +42,9 @@ jobs:
           npm run build
           npm run test:e2e
           npm run test:e2e -- --config playwright.viewer.config.ts viewer.spec.ts
+      - name: Build and verify the documentation site
+        working-directory: docs-site
+        run: |
+          npm ci
+          npm run check
+          npm test

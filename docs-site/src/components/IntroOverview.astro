@@ -1,0 +1,56 @@
+---
+import Icon from './Icon.astro';
+import { docPath } from '../lib/docs';
+import type { Locale } from '../lib/labels';
+
+interface Props {
+  language: Locale;
+}
+
+const { language } = Astro.props;
+const copy = {
+  en: {
+    label: 'WORKFLOW MODEL',
+    nodes: [['Actor', 'Person or agent'], ['Session', 'Data and revision'], ['Graph', 'Nodes and rules']],
+    caption: 'An actor updates a session. The graph runs the work affected by the change.',
+    cards: [
+      { title: 'Build your first graph', details: 'Run a workflow and update its inputs in Python.', icon: 'bolt', slug: 'quickstart' },
+      { title: 'Explore the graph model', details: 'See how fields, nodes, and transitions fit together.', icon: 'graph', slug: 'graphs' },
+    ],
+  },
+  es: {
+    label: 'MODELO DE EJECUCIÓN',
+    nodes: [['Actor', 'Persona o agente'], ['Sesión', 'Datos y revisión'], ['Grafo', 'Nodos y reglas']],
+    caption: 'Un actor modifica la sesión. El grafo ejecuta el trabajo afectado por el cambio.',
+    cards: [
+      { title: 'Crea tu primer grafo', details: 'Ejecuta un flujo y cambia sus datos de entrada con Python.', icon: 'bolt', slug: 'quickstart' },
+      { title: 'Explora el modelo de grafo', details: 'Entiende cómo encajan campos, nodos y transiciones.', icon: 'graph', slug: 'graphs' },
+    ],
+  },
+} as const;
+const { label, nodes, caption, cards } = copy[language];
+---
+
+<figure class="hero-visual">
+  <div class="flow-label" aria-hidden="true">{label}</div>
+  <div class="flow-nodes" aria-hidden="true">
+    {nodes.map(([title, subtitle], index) => (
+      <>
+        {index > 0 && <span class="flow-arrow"><Icon name="right" size={17} /></span>}
+        <div class="flow-node"><strong>{title}</strong><small>{subtitle}</small></div>
+      </>
+    ))}
+  </div>
+  <figcaption class="flow-caption">{caption}</figcaption>
+</figure>
+
+<div class="overview-cards">
+  {cards.map(({ title, details, icon, slug }) => (
+    <a class="overview-card" href={docPath(language, slug)}>
+      <Icon name={icon} size={21} />
+      <strong>{title}</strong>
+      <p>{details}</p>
+      <span class="card-arrow"><Icon name="external" size={16} /></span>
+    </a>
+  ))}
+</div>

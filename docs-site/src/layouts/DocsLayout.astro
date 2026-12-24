@@ -1,0 +1,157 @@
+---
+import type { MarkdownHeading } from 'astro';
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles.css';
+import Icon from '../components/Icon.astro';
+import BrandMark from '../assets/brand.svg';
+import { brand, docPath, markdownPath, repository, sitePath, type Doc } from '../lib/docs';
+import { groups, labels } from '../lib/labels';
+
+interface Props {
+  page: Doc;
+  navigation: Doc[];
+  headings: MarkdownHeading[];
+}
+
+const { page, navigation, headings } = Astro.props;
+const { language, slug } = page;
+const { title, description, lead, group: activeGroup } = page.entry.data;
+const label = labels[language];
+const other = language === 'en' ? 'es' : 'en';
+const sections = groups.map((group) => ({
+  group,
+  pages: navigation.filter((doc) => doc.entry.data.group === group),
+})).filter(({ pages }) => pages.length);
+const position = navigation.findIndex((doc) => doc.slug === slug);
+const previous = navigation[position - 1];
+const next = navigation[position + 1];
+const outline = headings.filter(({ depth }) => depth === 2 || depth === 3);
+const markdown = markdownPath(language, slug);
+---
+
+<!doctype html>
+<html lang={language} data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="alternate" type="text/markdown" href={markdown} />
+    <link rel="alternate" hreflang={other} href={docPath(other, slug)} />
+    <link rel="icon" href={sitePath('favicon.svg')} type="image/svg+xml" />
+    <title>{title} | {brand}</title>
+    <script is:inline>
+      try {
+        const theme = localStorage.getItem('bagentgraph-docs-theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+  </head>
+  <body data-copy={label.copy} data-copied={label.copied} data-copy-error={label.copyError}>
+    <a class="skip-link" href="#main-content">{label.skip}</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href={docPath(language, 'intro')}><BrandMark width={26} height={26} aria-hidden="true" /><span>{brand}</span></a>
+        <button class="search-trigger" type="button" aria-label={label.search} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+          <Icon name="search" /><span>{label.search}</span><kbd>Ctrl K</kbd>
+        </button>
+        <div class="header-actions">
+          <a class="github-link" href={repository} aria-label="GitHub"><Icon name="github" size={19} /><span>GitHub</span></a>
+          <button class="theme-toggle" type="button" aria-label={label.theme} aria-pressed="false"><Icon name="theme" size={19} /></button>
+          <a class="language-link" href={docPath(other, slug)} hreflang={other} lang={other} aria-label={label.otherLanguage}>
+            <Icon name="language" /><span>{label.otherLanguage}</span>
+          </a>
+          <button class="menu-toggle" type="button" aria-label={label.menu} aria-expanded="false" aria-controls="sidebar">
+            <Icon name="menu" size={21} />
+          </button>
+        </div>
+      </div>
+      <div class="tabs-bar">
+        <nav class="tabs-inner" aria-label={label.sections}>
+          {sections.map(({ group, pages }) => (
+            <a class:list={['tab-link', { 'is-active': group === activeGroup }]} href={docPath(language, pages[0].slug)} aria-current={group === activeGroup ? 'true' : undefined}>
+              {label.groups[group]}
+            </a>
+          ))}
+        </nav>
+      </div>
+    </header>
+
+    <div class="site-shell">
+      <aside class="sidebar" id="sidebar">
+        <nav class="sidebar-nav" aria-label={label.sidebar}>
+          {sections.map(({ group, pages }) => (
+            <section class="nav-group">
+              <h2 class="nav-heading">{label.groups[group]}</h2>
+              {pages.map(({ entry, slug: target }) => (
+                <a class="nav-link" href={docPath(language, target)} aria-current={slug === target ? 'page' : undefined}>
+                  {entry.data.shortTitle ?? entry.data.title}
+                </a>
+              ))}
+            </section>
+          ))}
+        </nav>
+      </aside>
+
+      <main id="main-content" class="document" tabindex="-1">
+        <header class="page-heading">
+          <p class="eyebrow">{label.groups[activeGroup]}</p>
+          <div class="page-title-row">
+            <h1>{title}</h1>
+            <button class="copy-page" type="button" data-markdown={markdown}><Icon name="copy" size={15} /><span>{label.copyPage}</span></button>
+          </div>
+          {!lead?.length && <p class="page-description">{description}</p>}
+        </header>
+        <div class="article-body">
+          {lead?.map((paragraph) => <p>{paragraph}</p>)}
+          <slot name="overview" />
+          <slot />
+        </div>
+        <footer class="page-footer">
+          <nav class="pagination" aria-label={label.pagination}>
+            {previous && <a class="pagination-link previous" href={docPath(language, previous.slug)}>
+              <small><Icon name="left" size={15} />{label.back}</small>
+              <strong>{previous.entry.data.shortTitle ?? previous.entry.data.title}</strong>
+            </a>}
+            {next && <a class="pagination-link next" href={docPath(language, next.slug)}>
+              <small>{label.next}<Icon name="right" size={15} /></small>
+              <strong>{next.entry.data.shortTitle ?? next.entry.data.title}</strong>
+            </a>}
+          </nav>
+        </footer>
+      </main>
+
+      {outline.length > 0 && (
+        <aside class="toc">
+          <nav class="toc-nav" aria-labelledby="toc-title">
+            <h2 class="toc-heading" id="toc-title"><Icon name="list" size={16} />{label.contents}</h2>
+            <ul>
+              {outline.map(({ text, slug, depth }) => <li><a class="toc-link" href={`#${slug}`} data-level={depth}>{text}</a></li>)}
+            </ul>
+          </nav>
+        </aside>
+      )}
+    </div>
+
+    <dialog class="search-dialog" aria-label={label.search} data-index={sitePath('search.json')}
+      data-help={label.searchHelp} data-loading={label.searching} data-empty={label.noResults} data-error={label.searchError}>
+      <div class="search-panel">
+        <form class="search-form" role="search">
+          <label for="docs-search"><Icon name="search" size={21} /><span class="visually-hidden">{label.search}</span></label>
+          <input type="search" id="docs-search" placeholder={label.search} autocomplete="off" />
+          <button type="button" class="search-close" aria-label={label.close}><Icon name="close" size={19} /></button>
+        </form>
+        <p class="search-empty" role="status">{label.searchHelp}</p>
+        <ul class="search-results"></ul>
+      </div>
+    </dialog>
+    <template id="copy-button"><button class="copy-code" type="button"><Icon name="copy" size={16} /></button></template>
+    <script>
+      import { initDocs } from '../scripts/docs';
+      import { initSearch } from '../scripts/search';
+      initDocs();
+      initSearch();
+    </script>
+  </body>
+</html>
