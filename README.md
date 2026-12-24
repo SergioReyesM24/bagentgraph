@@ -16,7 +16,7 @@ python examples/home_insurance.py
 python examples/combined_insurance.py
 ```
 
-The distribution is named `bagentgraph` and the Python import is `business_graph`. Install from this checkout for v0.1. The Python core runs without FastAPI, React, or cloud credentials. The [React demo](examples/presentation/README.md) includes setup instructions for the form, optional Azure chat, and local inspector.
+The distribution is named `bagentgraph` and the Python import is `business_graph`. Install the wheel from the [GitHub release](https://github.com/SergioReyesM24/bagentgraph/releases) or use a checkout to run the examples. The Python core runs without FastAPI, React, or cloud credentials. The [React demo](examples/presentation/README.md) includes setup instructions for the form, optional Azure chat, and local inspector.
 
 ## Define and run a workflow
 
@@ -91,7 +91,13 @@ The prompt guides tool selection. For a strict restriction on creation, have the
 
 ## Storage and deployment
 
-The reference store is in memory. The HTTP demo uses fictional data, listens on loopback, and assigns a local actor. A deployed application must supply its own authentication, access rules, and persistent storage. The revision check prevents concurrent overwrites. External side effects require their own idempotency guarantees.
+The core includes an in-memory store for local use. To persist independent executions, supply an asynchronous `ExecutionStore` and register each graph under a stable key and version. The contract stores a JSON snapshot and its events in the same commit, checks the expected revision on writes, and supports consistent reads and paged event history. SQL and NoSQL implementations can use the same contract.
+
+The optional PostgreSQL adapter provides a bounded asynchronous pool. Apply its migrations before serving traffic, open one pool per process, and register the same graph versions on each replica. `Session.reopen` loads the latest committed state and resolves the exact graph version without rerunning its nodes. See the [PostgreSQL adapter guide](examples/durable_postgres/README.md) and the [two-pod lab](examples/durable_pods/README.md).
+
+The optional read-only viewer in the lab lists authorized executions and shows Activity, Graph, and Data in a side panel. It distinguishes tool attempts from committed changes and applies the operator's field permissions. The viewer runs from the examples in the checkout.
+
+The HTTP demos use fictional data and local identities. The integrating application supplies authentication, ownership, database configuration, and application-level idempotency for external effects. Persistence in this release applies to independent executions. The composed-session example runs in memory.
 
 ## Development
 
