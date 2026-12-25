@@ -91,6 +91,23 @@ Install the `viewer` extra from a wheel built with the frontend. Set `BAGENTGRAP
 
 The local viewer shows the graphs and executions visible to the PostgreSQL role. Use PostgreSQL row policies when the role should see only some rows. Saved field values, field labels in the graph, and field activity require an explicit allowlist in `BAGENTGRAPH_VIEWER_READ_FIELDS`, a JSON array of objects with `key`, `entity`, and `scope`. The executor publishes visual versions through `PostgresExecutionStore.publish_graph()`. Committed activity remains available when a historical version has no published topology.
 
+### Share the viewer
+
+Install the wheel with `python -m pip install "path/to/bagentgraph-VERSION-py3-none-any.whl[viewer]"`. On the writer, run `await store.migrate()` and publish the original definitions with `await store.publish_graphs(registry)`, where the registry is keyed by `GraphRef`. The application owns the relation that maps each execution ID to its owner and records the mapping with execution creation.
+
+Run `bagentgraph ui --shared-config viewer.json` to enable HTTP Basic authentication with an operator-managed file. For remote access, terminate HTTPS at a reverse proxy that forwards `Authorization` and uses `127.0.0.1` as the upstream Host. The CLI listener stays on loopback.
+
+The JSON file requires `ownership_relation` and `users`. The ownership relation, resolved in the PostgreSQL search path, exposes `execution_id` and `owner_id`. Each username maps to an object with:
+
+- `password_sha256`, the 64-character hexadecimal SHA-256 digest of a randomly generated password. Generate each password from at least 32 random bytes and distribute it privately.
+- `owner`, the matching owner ID.
+- `graphs`, an explicit array of `{"key": "...", "version": "..."}` references.
+- `read_fields`, an explicit array of `{"key": "...", "entity": "...", "scope": "..."}` references.
+
+Empty permission arrays grant no access of that kind. Shared mode exposes a field only when the exact published graph version declares it and the user has permission. If a historical version lacks its definition, the authorized owner can still consult the execution and non-field events. Restart the viewer to apply changes to the identity file.
+
+The viewer's PostgreSQL role needs SELECT on the store tables and the ownership relation. To record optional attempts, run `await migrate_traces(store)` from `business_graph.postgres_activity` on the writer and attach `PostgresActivitySink(store)` to `ExecutionTools`. Grant the viewer SELECT on `bagentgraph_tool_activity` and start it with `--attempts`. Committed events remain the source for revisions. The optional sink stores attempt metadata separately.
+
 The HTTP demos use fictional data and local identities. The integrating application supplies authentication, ownership, database configuration, and application-level idempotency for external effects. Persistence in this release applies to independent executions. The composed-session example runs in memory.
 
 ## Development
