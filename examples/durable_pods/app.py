@@ -19,7 +19,7 @@ from business_graph.postgres import PostgresExecutionStore
 from examples.agent_executions import AGENT, AMOUNT, HUMAN, PREMIUM, PRIORITY, QUOTE, REVIEW, definitions
 from examples.durable_agent_postgres import DurableDemoAccess, migrate_owners
 from examples.durable_pods.graph_examples import EXAMPLE_FIELDS, EXAMPLE_GRAPHS
-from examples.durable_viewer.api import ViewerIdentity, router as viewer_router
+from examples.durable_viewer.api import ViewerIdentity, router as viewer_router, viewer_service
 from examples.durable_viewer.traces import PostgresActivitySink, migrate_traces
 
 
@@ -70,8 +70,10 @@ async def lifespan(app):
             await stack.enter_async_context(PostgresActivitySink(store)) if app.state.trace_enabled else None
         )
         if app.state.viewer_enabled:
-            app.state.viewer_store = store
             app.state.viewer_identities = viewer_identities(access)
+            app.state.viewer_service = viewer_service(
+                store, access, app.state.viewer_identities, trace_enabled=app.state.trace_enabled, pod=app.state.pod,
+            )
         yield
 
 

@@ -12,7 +12,6 @@
 !examples/durable_pods/graph_examples.py
 !examples/durable_viewer/
 !examples/durable_viewer/api.py
-!examples/durable_viewer/queries.py
 !examples/durable_viewer/traces.py
 **/__pycache__/
 **/*.egg-info/

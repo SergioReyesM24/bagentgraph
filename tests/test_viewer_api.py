@@ -19,7 +19,7 @@ from examples.agent_executions import AGENT, AMOUNT, CONFIRMED_BY, HUMAN, PREMIU
 from examples.durable_pods.app import create_app, migrate
 from examples.durable_pods.graph_examples import EXAMPLE_GRAPHS
 from examples.durable_agent_postgres import DurableDemoAccess, migrate_owners
-from examples.durable_viewer.api import ViewerIdentity, router
+from examples.durable_viewer.api import ViewerIdentity, router, viewer_service
 from test_postgres_store import isolated_dsn, run_db
 
 
@@ -235,9 +235,6 @@ def test_independent_viewer_reads_exact_versions_and_activity_without_historical
             async with PostgresExecutionStore(dsn) as reader:
                 app = FastAPI()
                 app.include_router(router)
-                app.state.viewer_store = reader
-                app.state.pod = None
-                app.state.trace_enabled = False
                 app.state.access = DurableDemoAccess(reader, graphs={})
                 allowed = frozenset(f"quote@{version}" for version in ids)
                 owner = Actor("reader", read_fields={AMOUNT})
@@ -249,6 +246,7 @@ def test_independent_viewer_reads_exact_versions_and_activity_without_historical
                     "Bearer reader": ViewerIdentity("account-a", allowed, owner),
                     "Bearer foreign": ViewerIdentity("account-b", allowed, foreign),
                 }
+                app.state.viewer_service = viewer_service(reader, app.state.access, app.state.viewer_identities)
                 async with AsyncClient(transport=ASGITransport(app=app), base_url="http://lab") as client:
                     auth = headers("reader")
                     catalog = (await client.get("/api/viewer/graphs", headers=auth)).json()

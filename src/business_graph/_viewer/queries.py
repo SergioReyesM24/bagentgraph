@@ -1,36 +1,80 @@
-"""Bounded PostgreSQL reads for the application-owned viewer."""
+"""Bounded PostgreSQL reads for the viewer."""
 
 from datetime import datetime
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from business_graph.persistence import GraphRef
+from business_graph.persistence import ExecutionRecord, GraphRef
 from business_graph.postgres import PostgresExecutionStore
+
+from .policy import ViewerScope
+
+
+def _graph_filter(graphs: tuple[GraphRef, ...] | None) -> tuple[sql.SQL, tuple]:
+    if graphs is None:
+        return sql.SQL("true"), ()
+    return (
+        sql.SQL("(e.graph_key, e.graph_version) IN (SELECT * FROM unnest(%s::text[], %s::text[]))"),
+        ([ref.key for ref in graphs], [ref.version for ref in graphs]),
+    )
+
+
+def _execution_filter(scope: ViewerScope) -> tuple[sql.Composable, tuple]:
+    graphs, parameters = _graph_filter(scope.graphs)
+    if scope.ownership is None:
+        return graphs, parameters
+    predicate = sql.SQL("""{} AND EXISTS (
+        SELECT 1 FROM {} o WHERE o.execution_id = e.id AND o.owner_id = %s
+    )""").format(graphs, sql.Identifier(scope.ownership.relation))
+    return predicate, (*parameters, scope.ownership.owner)
+
+
+async def list_graphs(store: PostgresExecutionStore, scope: ViewerScope) -> list[tuple]:
+    predicate, parameters = _graph_filter(scope.graphs)
+    async with store.transaction() as connection:
+        rows = await connection.execute(sql.SQL("""
+            SELECT graph_key, graph_version, projection FROM bagentgraph_visual_graph e
+            WHERE {} ORDER BY graph_key, graph_version
+            """).format(predicate), parameters)
+        return await rows.fetchall()
+
+
+async def read_execution(
+    store: PostgresExecutionStore, scope: ViewerScope, execution_id: str,
+) -> ExecutionRecord | None:
+    predicate, parameters = _execution_filter(scope)
+    async with store.transaction() as connection:
+        result = await connection.execute(sql.SQL("""
+            SELECT revision, graph_key, graph_version, snapshot, format_version
+            FROM bagentgraph_execution e WHERE e.id = %s AND {}
+            """).format(predicate), (execution_id, *parameters))
+        row = await result.fetchone()
+    if row is None:
+        return None
+    revision, key, version, snapshot, format_version = row
+    return ExecutionRecord(execution_id, revision, GraphRef(key, version), snapshot, format_version)
 
 
 async def list_executions(
-    store: PostgresExecutionStore, *, owner: str, graphs: tuple[GraphRef, ...],
+    store: PostgresExecutionStore, scope: ViewerScope, *,
     graph: str | None, version: str | None, status: str | None,
     since: datetime | None, until: datetime | None,
     after: tuple[datetime, str] | None, limit: int,
 ) -> list[tuple]:
-    if not graphs:
-        return []
+    predicate, parameters = _execution_filter(scope)
     async with store.transaction() as connection:
-        rows = await connection.execute("""
+        rows = await connection.execute(sql.SQL("""
             SELECT e.id, e.graph_key, e.graph_version, e.revision,
                    e.snapshot->>'status', latest.happened_at
-              FROM bagentgraph_demo_owner o
-              JOIN bagentgraph_execution e ON e.id = o.execution_id
+              FROM bagentgraph_execution e
               JOIN LATERAL (
                   SELECT (event.payload->>'timestamp')::timestamptz AS happened_at
                     FROM bagentgraph_event event
                    WHERE event.execution_id = e.id AND event.revision <= e.revision
                    ORDER BY event.revision DESC, event.position DESC LIMIT 1
               ) latest ON true
-             WHERE o.owner_id = %s AND (e.graph_key, e.graph_version) IN (
-                 SELECT * FROM unnest(%s::text[], %s::text[])
-             )
+             WHERE {}
                AND (%s::text IS NULL OR e.graph_key = %s)
                AND (%s::text IS NULL OR e.graph_version = %s)
                AND (%s::text IS NULL OR e.snapshot->>'status' = %s)
@@ -38,8 +82,8 @@ async def list_executions(
                AND (%s::timestamptz IS NULL OR latest.happened_at <= %s)
                AND (%s::timestamptz IS NULL OR (latest.happened_at, e.id) < (%s, %s))
              ORDER BY latest.happened_at DESC, e.id DESC LIMIT %s
-            """, (
-                owner, [ref.key for ref in graphs], [ref.version for ref in graphs],
+            """).format(predicate), (
+                *parameters,
                 graph, graph, version, version, status, status,
                 since, since, until, until, after[0] if after else None,
                 *(after or (None, None)), limit,
