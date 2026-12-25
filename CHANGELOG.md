@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Configure `AgentToolSet` for a fixed execution or for multiple executions selected by ID.
+- Browse the graph catalog and inspect historical execution topology using versioned graph definitions stored in PostgreSQL.
+- Run the read-only PostgreSQL viewer locally with `bagentgraph[viewer]` and `bagentgraph ui`. The wheel includes the viewer frontend, and the reference lab uses the same viewer API.
+- Configure shared viewer identities and ownership to restrict access to executions and field values. Optionally display tool attempts persisted separately from committed execution events.
+- Read the project documentation in English and Spanish.
+
 ## 0.2.0
 
 - Operate multiple independent graph executions from the same agent using `ExecutionTools`. Each execution has its own data, available actions, and revision.
