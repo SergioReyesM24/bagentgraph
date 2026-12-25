@@ -31,6 +31,16 @@ class ViewerService[Identity]:
     policy: Callable[[Identity], ViewerScope]
     trace_enabled: bool = False
     pod: dict[str, str] | None = None
+    challenge: str | None = None
+
+    def authorize(self, authorization: str | None) -> ViewerScope:
+        identity = self.identify(authorization)
+        if identity is None:
+            headers = {"Cache-Control": "no-store"}
+            if self.challenge:
+                headers["WWW-Authenticate"] = self.challenge
+            raise HTTPException(401, "Unknown viewer identity", headers=headers)
+        return self.policy(identity)
 
 
 router = APIRouter(prefix="/api/viewer")
@@ -41,10 +51,7 @@ def _context(
 ) -> tuple[ViewerService, ViewerScope]:
     response.headers["Cache-Control"] = "no-store"
     service = request.app.state.viewer_service
-    identity = service.identify(authorization)
-    if identity is None:
-        raise HTTPException(401, "Unknown viewer identity", headers={"Cache-Control": "no-store"})
-    return service, service.policy(identity)
+    return service, service.authorize(authorization)
 
 
 @router.get("/graphs")
@@ -54,7 +61,7 @@ async def graphs(
     service, scope = _context(request, response, authorization)
     items = []
     for key, version, projection in await queries.list_graphs(service.store, scope):
-        diagram = published_diagram(projection, read_fields=scope.actor.read_fields)
+        diagram = published_diagram(projection, read_fields=scope.readable_fields(projection))
         if diagram is not None:
             items.append({"graph": key, "version": version, "diagram": diagram})
     return {"items": items}
@@ -152,8 +159,9 @@ async def detail(
     facts = snapshot.get("node_facts")
     if projection is not None and facts is None:
         facts = await read_node_facts(store, execution_id, through=record.revision)
-    diagram = published_diagram(projection, read_fields=scope.actor.read_fields, execution=record, facts=facts)
-    allowed_fields = [field_identity(field) for field in scope.actor.read_fields]
+    read_fields = scope.readable_fields(projection)
+    diagram = published_diagram(projection, read_fields=read_fields, execution=record, facts=facts)
+    allowed_fields = [field_identity(field) for field in read_fields]
     return {
         "id": record.id, "graph": ref.key, "version": ref.version, "status": snapshot["status"],
         "revision": record.revision, "currentNode": snapshot["node"], "waitingFor": snapshot["wait"],
@@ -228,7 +236,8 @@ async def activity(
     service, scope = _context(request, response, authorization)
     store = service.store
     record = await _resolve(store, scope, execution_id)
-    allowed_fields = [field_identity(ref) for ref in scope.actor.read_fields]
+    projection = await store.read_graph(record.graph)
+    allowed_fields = [field_identity(ref) for ref in scope.readable_fields(projection)]
     after = None
     if cursor:
         revision, trace_ceiling, trace_state, after = _activity_cursor(

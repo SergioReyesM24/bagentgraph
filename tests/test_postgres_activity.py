@@ -43,6 +43,20 @@ def test_postgres_observers_share_stable_trace_sequences_and_legacy_events():
                 )
             previous = await activity_rows(second, execution_id)
             assert [sequence for sequence, _ in previous] == [1, 2]
+            async with first.transaction() as connection:
+                await connection.execute("""
+                    ALTER TABLE bagentgraph_tool_activity DROP CONSTRAINT bagentgraph_tool_activity_execution_id_fkey,
+                    ADD FOREIGN KEY (execution_id) REFERENCES bagentgraph_demo_owner (execution_id) ON DELETE CASCADE
+                    """)
+            await migrate_traces(first)
+            assert await activity_rows(second, execution_id) == previous
+            async with first.transaction() as connection:
+                row = await connection.execute("""
+                    SELECT confrelid = 'bagentgraph_execution'::regclass FROM pg_constraint
+                    WHERE conrelid = 'bagentgraph_tool_activity'::regclass
+                      AND conname = 'bagentgraph_tool_activity_execution_id_fkey'
+                    """)
+                assert await row.fetchone() == (True,)
             committed = next(trace for _, trace in previous if trace["outcome"] == "committed")
             assert committed["fields"] == [{"key": AMOUNT.key, "scope": AMOUNT.scope, "entity": AMOUNT.entity}]
             assert set(committed) == {

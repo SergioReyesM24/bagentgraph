@@ -96,28 +96,52 @@ def describe_graph(graph: Graph, *, read_fields: Set[FieldRef] | None = None) ->
             "expansionLinks": []}
 
 
+def _published_instance(projection: dict | None) -> dict | None:
+    if not isinstance(projection, dict) or projection.get("schemaVersion") != _SCHEMA_VERSION:
+        return None
+    instances = projection.get("instances")
+    if not isinstance(instances, list) or not instances or not isinstance(instances[0], dict):
+        return None
+    return instances[0]
+
+
+def published_field_identities(projection: dict | None) -> list:
+    """Return the declarative field identities available for a published version."""
+    instance = _published_instance(projection)
+    if instance is None:
+        return []
+    nodes = instance.get("nodes", [])
+    return [
+        *instance.get("inputFields", []),
+        *(ref for node in nodes for ref in node.get("reads", [])),
+        *(ref for node in nodes for ref in node.get("writes", [])),
+        *(node["expansionRoster"] for node in nodes if "expansionRoster" in node),
+        *(ref for edge in instance.get("transitions", []) for ref in edge.get("reads", [])),
+    ]
+
+
 def published_diagram(
     projection: dict | None, *, read_fields: Set[FieldRef],
     execution: ExecutionRecord | None = None, facts: Mapping[str, str] | None = None,
 ) -> dict | None:
     """Render a stored projection using its field identities and optional committed state."""
-    if projection is None or projection.get("schemaVersion") != _SCHEMA_VERSION:
+    source = _published_instance(projection)
+    if source is None:
         return None
-    source = projection["instances"][0]
     allowed = [field_identity(ref) for ref in read_fields]
     nodes = []
-    for node in source["nodes"]:
-        visible = {**node, "reads": [ref for ref in node["reads"] if ref in allowed],
-                   "writes": [ref for ref in node["writes"] if ref in allowed]}
+    for node in source.get("nodes", []):
+        visible = {**node, "reads": [ref for ref in node.get("reads", []) if ref in allowed],
+                   "writes": [ref for ref in node.get("writes", []) if ref in allowed]}
         if visible.get("expansionRoster") not in allowed:
             visible.pop("expansionRoster", None)
         nodes.append(visible)
     diagram = {
         **source, "nodes": nodes,
-        "inputFields": [ref for ref in source["inputFields"] if ref in allowed],
+        "inputFields": [ref for ref in source.get("inputFields", []) if ref in allowed],
         "transitions": [
-            {**edge, "reads": [ref for ref in edge["reads"] if ref in allowed]}
-            for edge in source["transitions"]
+            {**edge, "reads": [ref for ref in edge.get("reads", []) if ref in allowed]}
+            for edge in source.get("transitions", [])
         ],
     }
     if execution is not None:

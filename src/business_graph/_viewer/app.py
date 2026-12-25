@@ -1,10 +1,10 @@
-"""Serve the packaged viewer on the local machine."""
+"""Serve the packaged viewer through a loopback listener."""
 
 from contextlib import asynccontextmanager
 from importlib.resources import files
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg import Error as PostgresError, sql
@@ -16,6 +16,7 @@ from ..postgres import PostgresExecutionStore
 from ..session import Actor
 from .api import ViewerService, router
 from .policy import ViewerScope
+from .shared import SharedViewer
 
 
 class ViewerStartupError(Exception):
@@ -38,10 +39,10 @@ def _read_only_dsn(dsn: str) -> str:
         raise ViewerStartupError("Invalid BAGENTGRAPH_DATABASE_URL.") from None
 
 
-async def _check_schema(store: PostgresExecutionStore) -> None:
+async def _check_schema(store: PostgresExecutionStore, required: dict[str, tuple[str, ...]]) -> None:
     try:
         async with store.transaction() as connection:
-            for table, columns in _REQUIRED.items():
+            for table, columns in required.items():
                 await connection.execute(sql.SQL("SELECT {} FROM {} LIMIT 0").format(
                     sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(table),
                 ))
@@ -52,20 +53,34 @@ async def _check_schema(store: PostgresExecutionStore) -> None:
                 if await result.fetchone() == (True,):
                     raise ViewerStartupError("Use a PostgreSQL role with only read access to the viewer tables.")
     except (UndefinedColumn, UndefinedTable):
-        raise ViewerStartupError("Viewer schema missing or outdated. Run PostgresExecutionStore.migrate() first.") from None
+        raise ViewerStartupError("Viewer schema missing or outdated. Apply the configured viewer migrations first.") from None
     except InsufficientPrivilege:
         raise ViewerStartupError("The PostgreSQL role needs SELECT access to the viewer tables.") from None
 
 
 @asynccontextmanager
-async def open_viewer(dsn: str, actor: Actor):
+async def open_viewer(dsn: str, identity: Actor | SharedViewer, *, attempts: bool = False):
     def identify(authorization: str | None) -> Actor | None:
-        return actor if authorization is None else None
+        return identity if isinstance(identity, Actor) and authorization is None else None
 
     try:
         async with PostgresExecutionStore(_read_only_dsn(dsn), timeout=5) as store:
-            await _check_schema(store)
-            yield _create_app(ViewerService(store, identify, ViewerScope))
+            required = dict(_REQUIRED)
+            if attempts:
+                required["bagentgraph_tool_activity"] = (
+                    "execution_id", "sequence", "operation_id", "happened_at", "payload",
+                )
+            if isinstance(identity, SharedViewer):
+                required[identity.relation] = required.get(identity.relation, ()) + ("execution_id", "owner_id")
+            await _check_schema(store, required)
+            if isinstance(identity, Actor):
+                service = ViewerService(store, identify, ViewerScope, trace_enabled=attempts)
+            else:
+                service = ViewerService(
+                    store, identity.identify, lambda scope: scope, trace_enabled=attempts,
+                    challenge='Basic realm="BAgentGraph", charset="UTF-8"',
+                )
+            yield _create_app(service)
     except (OSError, PostgresError, TimeoutError):
         raise ViewerStartupError("Could not open the PostgreSQL viewer connection.") from None
 
@@ -84,7 +99,9 @@ def _create_app(service: ViewerService) -> FastAPI:
 
     @app.get("/")
     @app.get("/viewer.html")
-    async def home():
+    async def home(request: Request):
+        if service.challenge:
+            service.authorize(request.headers.get("Authorization"))
         return FileResponse(index, headers={"Cache-Control": "no-store"})
 
     @app.exception_handler(PostgresError)
