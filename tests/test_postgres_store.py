@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from business_graph import Actor, Field, FieldRef, Graph, Node, NodeResult, Session
+from business_graph.inspection import describe_graph
 from business_graph.persistence import ExecutionRecord, GraphRef
 from storage_contract import exercise_store
 
@@ -66,6 +67,96 @@ def test_postgres_reopens_execution():
                 assert calls == []
                 await reopened.perform_action(action="confirm", actor=actor, expected_revision=0)
                 assert calls == ["one"]
+
+    run_db(run())
+
+
+def test_postgres_migrates_existing_execution_and_loads_known_versions():
+    async def run():
+        from business_graph.postgres import PostgresExecutionStore
+
+        async def handler(_):
+            return NodeResult()
+
+        ref = GraphRef("history", "1")
+        graph = Graph(initial="wait", nodes=(Node("wait", handler, action="confirm"),))
+        registry = {ref: graph}
+        actor = Actor("test", {"confirm"})
+        async with isolated_dsn() as dsn, PostgresExecutionStore(dsn) as writer, PostgresExecutionStore(dsn) as reader:
+            async with writer.transaction() as connection:
+                # Schema from before the visual catalog.
+                await connection.execute("""
+                    CREATE TABLE bagentgraph_execution (
+                        id text PRIMARY KEY,
+                        revision bigint NOT NULL CHECK (revision >= 0),
+                        graph_key text NOT NULL,
+                        graph_version text NOT NULL,
+                        format_version integer NOT NULL CHECK (format_version > 0),
+                        snapshot jsonb NOT NULL
+                    );
+                    CREATE TABLE bagentgraph_event (
+                        execution_id text NOT NULL REFERENCES bagentgraph_execution (id) ON DELETE CASCADE,
+                        revision bigint NOT NULL CHECK (revision >= 0),
+                        position integer NOT NULL CHECK (position >= 0),
+                        payload jsonb NOT NULL,
+                        PRIMARY KEY (execution_id, revision, position)
+                    );
+                    """, prepare=False)
+            session = await Session.start_durable(ref, registry=registry, actor=actor, store=writer)
+            await session.perform_action(action="confirm", actor=actor, expected_revision=0)
+            record = await reader.read(session.id)
+            events = await reader.read_events(session.id, after=None, through=1, limit=100)
+            assert record.revision == 1 and events
+
+            await writer.migrate()
+            assert await reader.read_graph(ref) is None
+            await writer.publish_graphs(registry)
+            await writer.migrate()
+            await writer.publish_graphs(registry)
+            assert await reader.read_graph(ref) == describe_graph(graph)
+            assert await reader.read_graph(GraphRef(ref.key, "0")) is None
+            assert await reader.read(session.id) == record
+            assert await reader.read_events(session.id, after=None, through=1, limit=100) == events
+
+    run_db(run())
+
+
+def test_postgres_concurrent_visual_publication_preserves_the_winning_definition():
+    async def run():
+        from business_graph.postgres import PostgresExecutionStore
+
+        async def handler(_):
+            return NodeResult()
+
+        first_graph = Graph(initial="first", nodes=(Node("first", handler),))
+        second_graph = Graph(initial="second", nodes=(Node("second", handler),))
+        async with isolated_dsn() as dsn, PostgresExecutionStore(dsn) as first, PostgresExecutionStore(dsn) as second:
+            await first.migrate()
+
+            async def race(ref, other):
+                ready = asyncio.Barrier(2)
+
+                async def publish(store, graph):
+                    await ready.wait()
+                    await store.publish_graph(ref, graph)
+
+                return await asyncio.gather(publish(first, first_graph), publish(second, other), return_exceptions=True)
+
+            identical = GraphRef("race", "1")
+            assert await race(identical, first_graph) == [None, None]
+            assert await second.read_graph(identical) == describe_graph(first_graph)
+
+            divergent = GraphRef("race", "2")
+            outcomes = await race(divergent, second_graph)
+            assert outcomes.count(None) == 1
+            winner, loser = (first_graph, second_graph) if outcomes[0] is None else (second_graph, first_graph)
+            conflict, = [outcome for outcome in outcomes if outcome is not None]
+            assert isinstance(conflict, ValueError) and "already differs" in str(conflict)
+            assert await first.read_graph(divergent) == describe_graph(winner)
+            with pytest.raises(ValueError, match="already differs"):
+                await second.publish_graph(divergent, loser)
+            await second.publish_graph(divergent, winner)
+            assert await second.read_graph(divergent) == describe_graph(winner)
 
     run_db(run())
 

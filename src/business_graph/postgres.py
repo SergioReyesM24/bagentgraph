@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from importlib.resources import files
 
@@ -10,6 +10,8 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from .graph import Graph
+from .inspection import describe_graph
 from .persistence import EventCursor, EventRecord, ExecutionRecord, GraphRef
 from .session import RevisionConflict
 
@@ -44,6 +46,47 @@ class PostgresExecutionStore:
         script = files("business_graph").joinpath("_postgres_schema.sql").read_text(encoding="utf-8")
         async with self.transaction() as connection:
             await connection.execute(script, prepare=False)
+
+    async def publish_graph(self, ref: GraphRef, graph: Graph) -> None:
+        """Publish the visual definition, raising ValueError on a version conflict."""
+        projection = Jsonb(describe_graph(graph))
+        async with self.transaction() as connection:
+            await connection.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            await connection.execute(
+                """
+                INSERT INTO bagentgraph_visual_graph (graph_key, graph_version, projection)
+                VALUES (%s, %s, %s) ON CONFLICT (graph_key, graph_version) DO NOTHING
+                """,
+                (ref.key, ref.version, projection),
+            )
+            # A new statement sees the winner after the unique-index check has waited.
+            result = await connection.execute(
+                """
+                SELECT projection = %s FROM bagentgraph_visual_graph
+                WHERE graph_key = %s AND graph_version = %s
+                """,
+                (projection, ref.key, ref.version),
+            )
+            if await result.fetchone() != (True,):
+                raise ValueError(f"Visual definition already differs for {ref.key}@{ref.version}")
+
+    async def publish_graphs(self, registry: Mapping[GraphRef, Graph]) -> None:
+        """Backfill known definitions. Each successfully published version is retry-safe."""
+        for ref, graph in registry.items():
+            await self.publish_graph(ref, graph)
+
+    async def read_graph(self, ref: GraphRef) -> dict | None:
+        """Read the exact visual definition, including field identities for filtering."""
+        async with self.transaction() as connection:
+            result = await connection.execute(
+                """
+                SELECT projection FROM bagentgraph_visual_graph
+                WHERE graph_key = %s AND graph_version = %s
+                """,
+                (ref.key, ref.version),
+            )
+            row = await result.fetchone()
+        return row[0] if row else None
 
     async def create(self, record: ExecutionRecord, events: tuple[EventRecord, ...]) -> None:
         await self.create_with(record, events)

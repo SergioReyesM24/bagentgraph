@@ -14,3 +14,10 @@ CREATE TABLE IF NOT EXISTS bagentgraph_event (
     payload jsonb NOT NULL,
     PRIMARY KEY (execution_id, revision, position)
 );
+
+CREATE TABLE IF NOT EXISTS bagentgraph_visual_graph (
+    graph_key text NOT NULL,
+    graph_version text NOT NULL,
+    projection jsonb NOT NULL,
+    PRIMARY KEY (graph_key, graph_version)
+);
