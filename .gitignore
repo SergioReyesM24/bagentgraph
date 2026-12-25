@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+src/business_graph/_viewer_assets/
 node_modules/
 playwright-report/
 test-results/

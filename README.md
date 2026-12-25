@@ -87,11 +87,15 @@ The core includes an in-memory store for local use. To persist independent execu
 
 The optional PostgreSQL adapter provides a bounded asynchronous pool. Apply its migrations before serving traffic, open one pool per process, and register the same graph versions on each replica. `Session.reopen` loads the latest committed state and resolves the exact graph version without rerunning its nodes. See the [PostgreSQL adapter guide](examples/durable_postgres/README.md) and the [two-pod lab](examples/durable_pods/README.md).
 
-The optional read-only viewer in the lab lists authorized executions and shows Activity, Graph, and Data in a side panel. It distinguishes tool attempts from committed changes and applies the operator's field permissions. The viewer runs from the examples in the checkout.
+Install the `viewer` extra from a wheel built with the frontend. Set `BAGENTGRAPH_DATABASE_URL` to a PostgreSQL role with SELECT access to the migrated execution, event, and visual catalog tables. Run `bagentgraph ui` and open `http://127.0.0.1:8766`.
+
+The local viewer shows the graphs and executions visible to the PostgreSQL role. Use PostgreSQL row policies when the role should see only some rows. Saved field values, field labels in the graph, and field activity require an explicit allowlist in `BAGENTGRAPH_VIEWER_READ_FIELDS`, a JSON array of objects with `key`, `entity`, and `scope`. The executor publishes visual versions through `PostgresExecutionStore.publish_graph()`. Committed activity remains available when a historical version has no published topology.
 
 The HTTP demos use fictional data and local identities. The integrating application supplies authentication, ownership, database configuration, and application-level idempotency for external effects. Persistence in this release applies to independent executions. The composed-session example runs in memory.
 
 ## Development
+
+To build the viewer wheel from a checkout, run `npm ci` and `npm run build:viewer` in `examples/presentation/frontend`, then run `python -m build --wheel` at the repository root. The installed wheel serves the compiled frontend and API from the same origin and runs with Python and PostgreSQL.
 
 See [Contributing](CONTRIBUTING.md) for test commands and [Security](SECURITY.md) for reporting guidance.
 

@@ -11,11 +11,15 @@ if (viewerTarget) {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   build: {
+    ...(mode === "package-viewer" ? {
+      outDir: resolve(import.meta.dirname, "../../../src/business_graph/_viewer_assets"),
+      emptyOutDir: true,
+    } : {}),
     rollupOptions: {
       input: {
-        form: resolve(import.meta.dirname, "index.html"),
+        ...(mode === "package-viewer" ? {} : { form: resolve(import.meta.dirname, "index.html") }),
         viewer: resolve(import.meta.dirname, "viewer.html"),
       },
     },
@@ -31,4 +35,4 @@ export default defineConfig({
       "/api": "http://127.0.0.1:" + (process.env.DEMO_API_PORT ?? "8765"),
     },
   },
-});
+}));
