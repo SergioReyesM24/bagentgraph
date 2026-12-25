@@ -11,9 +11,12 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from psycopg import Error as PostgresError
 from pydantic import AwareDatetime
 
-from business_graph import Actor, FieldRef, Status
+from business_graph import Actor, Status
+from business_graph._durable_storage import read_node_facts
+from business_graph._snapshot_codec import validate_record
 from business_graph.fields import field_identity
-from business_graph.inspection import describe_graph
+from business_graph.inspection import published_diagram
+from business_graph.persistence import ExecutionRecord, GraphRef
 
 from . import queries
 
@@ -41,12 +44,20 @@ async def graphs(
     request: Request, response: Response, authorization: Annotated[str | None, Header()] = None,
 ):
     identity = _identity(request, response, authorization)
-    definitions = request.app.state.access.graph_definitions(actor=identity.actor, graphs=identity.graphs)
-    return {"items": [
-        {"graph": ref.key, "version": ref.version,
-         "diagram": describe_graph(graph, read_fields=identity.actor.read_fields)["instances"][0]}
-        for ref, graph in definitions.items()
-    ]}
+    store = request.app.state.viewer_store
+    items = []
+    for ref in _allowed_refs(request, identity):
+        diagram = published_diagram(await store.read_graph(ref), read_fields=identity.actor.read_fields)
+        if diagram is not None:
+            items.append({"graph": ref.key, "version": ref.version, "diagram": diagram})
+    return {"items": items}
+
+
+def _allowed_refs(request: Request, identity: ViewerIdentity) -> tuple[GraphRef, ...]:
+    access = request.app.state.access
+    if access.principals.get(identity.actor.id) != identity.owner:
+        return ()
+    return access.allowed_refs(actor=identity.actor, graphs=identity.graphs)
 
 
 def _encode_cursor(data: dict) -> str:
@@ -101,7 +112,7 @@ async def executions(
         except (KeyError, ValueError, TypeError) as error:
             raise HTTPException(422, "Invalid listing cursor") from error
     rows = await queries.list_executions(
-        request.app.state.viewer_store, owner=identity.owner, graphs=identity.graphs,
+        request.app.state.viewer_store, owner=identity.owner, graphs=_allowed_refs(request, identity),
         graph=graph, version=version, status=status, since=since, until=until, after=after, limit=limit + 1,
     )
     page = rows[:limit]
@@ -120,14 +131,14 @@ async def executions(
     }
 
 
-async def _resolve(request: Request, identity: ViewerIdentity, execution_id: str):
+async def _resolve(request: Request, identity: ViewerIdentity, execution_id: str) -> ExecutionRecord:
     access = request.app.state.access
-    if access.principals.get(identity.actor.id) != identity.owner:
-        raise HTTPException(404, "Execution unavailable", headers={"Cache-Control": "no-store"})
-    execution = await access.resolve(execution_id, actor=identity.actor, graphs=identity.graphs)
-    if execution is None:
-        raise HTTPException(404, "Execution unavailable", headers={"Cache-Control": "no-store"})
-    return execution.session
+    if access.principals.get(identity.actor.id) == identity.owner:
+        record = await access.read_execution(execution_id, actor=identity.actor, graphs=identity.graphs)
+        if record is not None:
+            validate_record(record, execution_id)
+            return record
+    raise HTTPException(404, "Execution unavailable", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/executions/{execution_id}")
@@ -136,17 +147,23 @@ async def detail(
     authorization: Annotated[str | None, Header()] = None,
 ):
     identity = _identity(request, response, authorization)
-    session = await _resolve(request, identity, execution_id)
-    view, diagram = await session.observe_with_graph(actor=identity.actor)
-    ref = session.graph_ref
+    record = await _resolve(request, identity, execution_id)
+    ref, snapshot = record.graph, record.snapshot
+    store = request.app.state.viewer_store
+    projection = await store.read_graph(ref)
+    facts = snapshot.get("node_facts")
+    if projection is not None and facts is None:
+        facts = await read_node_facts(store, execution_id, through=record.revision)
+    diagram = published_diagram(projection, read_fields=identity.actor.read_fields, execution=record, facts=facts)
+    allowed_fields = [field_identity(field) for field in identity.actor.read_fields]
     return {
-        "id": view.id, "graph": ref.key, "version": ref.version, "status": view.status,
-        "revision": view.revision, "currentNode": view.node_id, "waitingFor": view.waiting_for,
-        "diagram": diagram["instances"][0],
+        "id": record.id, "graph": ref.key, "version": ref.version, "status": snapshot["status"],
+        "revision": record.revision, "currentNode": snapshot["node"], "waitingFor": snapshot["wait"],
+        "diagram": diagram, "topologyState": "available" if diagram is not None else "unavailable",
         "fields": [
-            {"ref": field_identity(key), "value": value}
-            for key, value in view.data.items()
-            if isinstance(key, FieldRef) and key in identity.actor.read_fields
+            {"ref": field, "value": value}
+            for field, value in snapshot["data"]
+            if diagram is not None and field in allowed_fields
         ],
         "pod": request.app.state.pod,
     }
@@ -211,8 +228,7 @@ async def activity(
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ):
     identity = _identity(request, response, authorization)
-    session = await _resolve(request, identity, execution_id)
-    view = await session.observe(actor=identity.actor)
+    record = await _resolve(request, identity, execution_id)
     store = request.app.state.viewer_store
     allowed_fields = [field_identity(ref) for ref in identity.actor.read_fields]
     after = None
@@ -221,10 +237,10 @@ async def activity(
             _decode_cursor(cursor), identity, execution_id, type, revision,
         )
     else:
-        revision = view.revision if revision is None else revision
+        revision = record.revision if revision is None else revision
         trace_ceiling = 0
         trace_state = "disabled" if not request.app.state.trace_enabled else "available"
-    if revision > view.revision:
+    if revision > record.revision:
         raise HTTPException(422, "Invalid activity revision")
 
     refresh_required = False

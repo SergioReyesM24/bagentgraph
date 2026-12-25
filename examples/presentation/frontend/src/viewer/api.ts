@@ -35,7 +35,8 @@ export type GraphDefinition = {
 export type Detail = Omit<Execution, "lastActivity"> & {
   currentNode: string;
   waitingFor: string | null;
-  diagram: Diagram & { route?: string[] };
+  topologyState: "available" | "unavailable";
+  diagram: (Diagram & { route?: string[] }) | null;
   fields: { ref: Ref; value: Json }[];
 };
 export type Activity = {

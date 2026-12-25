@@ -22,8 +22,9 @@ function DataPanel({ detail }: { detail: Detail }) {
   </section>;
 }
 
-type DiagramNode = Detail["diagram"]["nodes"][number];
-type DiagramEdge = Detail["diagram"]["transitions"][number];
+type ExecutionDiagram = NonNullable<Detail["diagram"]>;
+type DiagramNode = ExecutionDiagram["nodes"][number];
+type DiagramEdge = ExecutionDiagram["transitions"][number];
 
 function TransitionList({ heading, edges, endpoint, nodes, emptyLabel }: {
   heading: string;
@@ -41,10 +42,10 @@ function TransitionList({ heading, edges, endpoint, nodes, emptyLabel }: {
   </section>;
 }
 
-function NodeInspector({ detail, node }: { detail: Detail; node: DiagramNode }) {
-  const nodeByDiagramId = new Map(detail.diagram.nodes.map(item => [item.diagramId, item]));
-  const incoming = detail.diagram.transitions.filter(edge => edge.target === node.diagramId);
-  const outgoing = detail.diagram.transitions.filter(edge => edge.source === node.diagramId);
+function NodeInspector({ detail, diagram, node }: { detail: Detail; diagram: ExecutionDiagram; node: DiagramNode }) {
+  const nodeByDiagramId = new Map(diagram.nodes.map(item => [item.diagramId, item]));
+  const incoming = diagram.transitions.filter(edge => edge.target === node.diagramId);
+  const outgoing = diagram.transitions.filter(edge => edge.source === node.diagramId);
   return <section className="surface node-inspector" id="node-inspector" tabIndex={-1}
     aria-label="Inspección del nodo seleccionado" aria-live="polite">
       <header className="context-title"><h2>Nodo seleccionado</h2>{node.id === detail.currentNode &&
@@ -104,20 +105,23 @@ export function ExecutionDetail({ id, headingRef, refresh, onRetry }: {
 
 function DetailContent({ id, detail, refreshSignal }: { id: string; detail: Detail; refreshSignal: number }) {
   const [selectedNodeOverride, setSelectedNodeOverride] = useState<string | null>(null);
-  const selectedNode = detail.diagram.nodes.find(node => node.id === selectedNodeOverride)
-    ?? detail.diagram.nodes.find(node => node.id === detail.currentNode)
-    ?? detail.diagram.nodes.find(node => node.initial)
-    ?? detail.diagram.nodes[0]
+  const diagram = detail.diagram;
+  const selectedNode = diagram?.nodes.find(node => node.id === selectedNodeOverride)
+    ?? diagram?.nodes.find(node => node.id === detail.currentNode)
+    ?? diagram?.nodes.find(node => node.initial)
+    ?? diagram?.nodes[0]
     ?? null;
   return <div className="execution-sections">
-    <div className="graph-inspector-layout">
-      <GraphPanel diagram={detail.diagram} execution={{
+    {diagram ? <div className="graph-inspector-layout">
+      <GraphPanel diagram={diagram} execution={{
         currentNode: detail.status === "COMPLETED" ? undefined : detail.currentNode,
         waitingFor: detail.waitingFor,
-        route: detail.diagram.route,
+        route: diagram.route,
       }} selectedNodeId={selectedNode?.id ?? null} onSelectNode={setSelectedNodeOverride} />
-      {selectedNode && <NodeInspector detail={detail} node={selectedNode} />}
-    </div>
+      {selectedNode && <NodeInspector detail={detail} diagram={diagram} node={selectedNode} />}
+    </div> : <section id="graph" className="surface" aria-label="Grafo">
+      <Message>La topología de esta versión no está disponible.</Message>
+    </section>}
     <Disclosure label="Registro de actividad">
       <ActivityPanel id={id} revision={detail.revision} refreshSignal={refreshSignal} />
     </Disclosure>

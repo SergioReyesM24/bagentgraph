@@ -8,8 +8,11 @@ from ._engine import Snapshot, Status
 from ._events import Event, update_node_facts
 from .fields import FieldKey, FieldRef, field_identity
 from .graph import Graph
+from .persistence import ExecutionRecord
 
 type InstancePath = tuple[str, ...]
+
+_SCHEMA_VERSION = 1
 
 
 def _id(*parts: object) -> str:
@@ -39,8 +42,6 @@ def _instance(
             roster = graph.expansions[node.id].roster
             if read_fields is None or roster in read_fields:
                 entry["expansionRoster"] = field_identity(roster)
-        if state is not None:
-            entry["state"] = _node_state(node.id, state, facts or {})
         nodes.append(entry)
         for transition in graph.outgoing(node.id):
             transitions.append({
@@ -53,18 +54,32 @@ def _instance(
         "initialNode": graph.initial,
     }
     if state is not None:
-        route = list(state.path)
-        if state.status is not Status.COMPLETED:
-            route.append(state.node_id)
-        result.update(status=state.status.value, currentNode=state.node_id,
-                      waitingFor=state.waiting_for.value if state.waiting_for else None, route=route)
+        _add_runtime(
+            result, state.node_id, state.status.value, state.waiting_for.value if state.waiting_for else None,
+            state.path, facts or {},
+        )
     return result
 
 
-def _node_state(node_id: str, state: Snapshot, facts: Mapping[str, str]) -> str:
-    if node_id == state.node_id and state.status is not Status.COMPLETED:
-        return "FAILED" if state.status is Status.FAILED else "CURRENT"
-    if node_id in state.path:
+def _add_runtime(
+    diagram: dict, current: str, status: str, waiting_for: str | None,
+    path: Sequence[str], facts: Mapping[str, str],
+) -> None:
+    completed = set(path)
+    for node in diagram["nodes"]:
+        node["state"] = _node_state(node["id"], current, status, completed, facts)
+    route = list(path)
+    if status != Status.COMPLETED:
+        route.append(current)
+    diagram.update(status=status, currentNode=current, waitingFor=waiting_for, route=route)
+
+
+def _node_state(
+    node_id: str, current: str, status: str, completed: Set[str], facts: Mapping[str, str],
+) -> str:
+    if node_id == current and status != Status.COMPLETED:
+        return "FAILED" if status == Status.FAILED else "CURRENT"
+    if node_id in completed:
         return "COMPLETED"
     last = facts.get(node_id)
     if last == "node_invalidated":
@@ -77,8 +92,38 @@ def describe_graph(graph: Graph, *, read_fields: Set[FieldRef] | None = None) ->
     instance = _instance((), graph, read_fields=read_fields)
     inputs = sorted(graph.input_fields, key=lambda ref: (ref.key, ref.entity, ref.scope))
     instance["inputFields"] = _field_identities(inputs, read_fields)
-    return {"schemaVersion": 1, "kind": "definition", "instances": [instance],
+    return {"schemaVersion": _SCHEMA_VERSION, "kind": "definition", "instances": [instance],
             "expansionLinks": []}
+
+
+def published_diagram(
+    projection: dict | None, *, read_fields: Set[FieldRef],
+    execution: ExecutionRecord | None = None, facts: Mapping[str, str] | None = None,
+) -> dict | None:
+    """Render a stored projection using its field identities and optional committed state."""
+    if projection is None or projection.get("schemaVersion") != _SCHEMA_VERSION:
+        return None
+    source = projection["instances"][0]
+    allowed = [field_identity(ref) for ref in read_fields]
+    nodes = []
+    for node in source["nodes"]:
+        visible = {**node, "reads": [ref for ref in node["reads"] if ref in allowed],
+                   "writes": [ref for ref in node["writes"] if ref in allowed]}
+        if visible.get("expansionRoster") not in allowed:
+            visible.pop("expansionRoster", None)
+        nodes.append(visible)
+    diagram = {
+        **source, "nodes": nodes,
+        "inputFields": [ref for ref in source["inputFields"] if ref in allowed],
+        "transitions": [
+            {**edge, "reads": [ref for ref in edge["reads"] if ref in allowed]}
+            for edge in source["transitions"]
+        ],
+    }
+    if execution is not None:
+        raw = execution.snapshot
+        _add_runtime(diagram, raw["node"], raw["status"], raw["wait"], raw["path"], facts or {})
+    return diagram
 
 
 def inspect_session(
@@ -90,7 +135,7 @@ def inspect_session(
         update_node_facts(recent, history)
 
     return {
-        "schemaVersion": 1, "kind": "definition" if definition else "runtime",
+        "schemaVersion": _SCHEMA_VERSION, "kind": "definition" if definition else "runtime",
         "sessionId": session_id, "revision": revision,
         "instances": [
             _instance(

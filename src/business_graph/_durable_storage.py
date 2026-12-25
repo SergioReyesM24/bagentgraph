@@ -34,7 +34,7 @@ class DurableStorage:
     async def save(self, state: Snapshot, expected_revision: int) -> Snapshot:
         facts = state.node_facts
         if facts is None:
-            facts = await self._read_node_facts(state.session_id, through=expected_revision)
+            facts = await read_node_facts(self.store, state.session_id, through=expected_revision)
         recent = {(): dict(facts)}
         update_node_facts(recent, state.history)
         saved = replace(state, revision=expected_revision + 1, history=(),
@@ -45,29 +45,36 @@ class DurableStorage:
     async def with_node_facts(self, state: Snapshot) -> Snapshot:
         if state.node_facts is not None:
             return state
-        facts = await self._read_node_facts(state.session_id, through=state.revision)
+        facts = await read_node_facts(self.store, state.session_id, through=state.revision)
         return replace(state, node_facts=MappingProxyType(facts))
-
-    async def _read_node_facts(self, session_id: str, *, through: int) -> dict[str, str]:
-        # Older records omit the summary. Reduce their history page by page.
-        recent = {}
-        after = None
-        while page := await self.events(session_id, after=after, through=through, limit=250):
-            update_node_facts(recent, page)
-            after = (page[-1].revision, page[-1].position)
-        return recent.get((), {})
 
     async def events(
         self, session_id: str, *, after: EventCursor | None, through: int, limit: int,
     ) -> tuple[Event, ...]:
-        records = await self.store.read_events(session_id, after=after, through=through, limit=limit)
-        events = tuple(map(decode_event, records))
-        previous = after or (-1, -1)
-        for event in events:
-            key = event.revision, event.position
-            if key <= previous or event.revision > through:
-                raise InvalidExecutionRecord("Stored events are outside the requested range")
-            previous = key
-        if len(events) > limit:
-            raise InvalidExecutionRecord("Store returned too many events")
-        return events
+        return await _read_events(self.store, session_id, after=after, through=through, limit=limit)
+
+
+async def read_node_facts(store: ExecutionStore, session_id: str, *, through: int) -> dict[str, str]:
+    """Reduce historical events for snapshots that predate the node facts summary."""
+    recent = {}
+    after = None
+    while page := await _read_events(store, session_id, after=after, through=through, limit=250):
+        update_node_facts(recent, page)
+        after = (page[-1].revision, page[-1].position)
+    return recent.get((), {})
+
+
+async def _read_events(
+    store: ExecutionStore, session_id: str, *, after: EventCursor | None, through: int, limit: int,
+) -> tuple[Event, ...]:
+    records = await store.read_events(session_id, after=after, through=through, limit=limit)
+    events = tuple(map(decode_event, records))
+    previous = after or (-1, -1)
+    for event in events:
+        key = event.revision, event.position
+        if key <= previous or event.revision > through:
+            raise InvalidExecutionRecord("Stored events are outside the requested range")
+        previous = key
+    if len(events) > limit:
+        raise InvalidExecutionRecord("Store returned too many events")
+    return events

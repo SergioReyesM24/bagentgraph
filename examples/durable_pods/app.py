@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from business_graph import ActionUnavailable, Actor, FieldRef, Graph, InvalidInput, RevisionConflict
 from business_graph.agent_tools import ExecutionTools
+from business_graph.persistence import GraphRef
 from business_graph.postgres import PostgresExecutionStore
 from examples.agent_executions import AGENT, AMOUNT, HUMAN, PREMIUM, PRIORITY, QUOTE, REVIEW, definitions
 from examples.durable_agent_postgres import DurableDemoAccess, migrate_owners
@@ -199,6 +200,10 @@ async def migrate():
     async with PostgresExecutionStore(os.environ["DATABASE_URL"]) as store:
         await store.migrate()
         await migrate_owners(store)
+        await store.publish_graphs({
+            GraphRef(*graph_id.rsplit("@", 1)): graph
+            for graph_id, graph in {**EXAMPLE_GRAPHS, **definitions()}.items()
+        })
         if os.environ.get("LAB_VIEWER_TRACES") == "1":
             await migrate_traces(store)
 
@@ -206,4 +211,4 @@ async def migrate():
 if __name__ == "__main__":
     if sys.argv[1:] != ["migrate"]:
         raise SystemExit("Expected the migrate subcommand")
-    asyncio.run(migrate())
+    asyncio.run(migrate(), loop_factory=asyncio.SelectorEventLoop)

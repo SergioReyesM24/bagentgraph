@@ -3,15 +3,23 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from business_graph import Actor, Graph
+from business_graph.persistence import GraphRef
 from business_graph.postgres import PostgresExecutionStore
-from examples.agent_executions import AMOUNT, CONFIRMED_BY, PREMIUM, PRIORITY, QUOTE, REVIEW
-from examples.durable_pods.app import create_app, instrumented_graphs, viewer_identities
+from examples.agent_executions import AGENT, AMOUNT, CONFIRMED_BY, HUMAN, PREMIUM, PRIORITY, QUOTE, REVIEW, definitions
+from examples.durable_pods.app import create_app, migrate
 from examples.durable_pods.graph_examples import EXAMPLE_GRAPHS
 from examples.durable_agent_postgres import DurableDemoAccess, migrate_owners
-from examples.durable_viewer.traces import migrate_traces
+from examples.durable_viewer.api import ViewerIdentity, router
 from test_postgres_store import isolated_dsn, run_db
 
 
@@ -22,12 +30,10 @@ async def viewer_lab(monkeypatch, *, viewer=True, traces=True):
             "DATABASE_URL": dsn, "POD_NAME": "test-pod", "POD_UID": "test-uid",
             "LAB_AGENT_TOKEN": "agent", "LAB_HUMAN_TOKEN": "human", "LAB_STRANGER_TOKEN": "stranger",
             "LAB_VIEWER_TOKEN": "viewer", "LAB_VIEWER_STRANGER_TOKEN": "viewer-stranger",
+            "LAB_VIEWER_TRACES": "1" if traces else "0",
         }.items():
             monkeypatch.setenv(key, value)
-        await store.migrate()
-        await migrate_owners(store)
-        if traces:
-            await migrate_traces(store)
+        await migrate()
         app = create_app(viewer_enabled=viewer, trace_enabled=traces)
         async with app.router.lifespan_context(app):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://lab") as client:
@@ -52,26 +58,13 @@ async def provide(client, execution, amount, revision):
     return response.json()["result"]["revision"]
 
 
-def test_graph_definitions_use_the_registry_without_sessions_or_database_queries(monkeypatch):
+def test_graph_definitions_from_postgres_without_sessions(monkeypatch):
     async def run():
         base = "/api/viewer/graphs"
         async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://lab") as client:
             assert (await client.get(base, headers=headers("viewer"))).status_code == 404
 
-        def unexpected_query(*args, **kwargs):
-            raise AssertionError("Definitions must come from the graph registry")
-
-        monkeypatch.setenv("LAB_VIEWER_TOKEN", "viewer")
-        monkeypatch.setenv("LAB_VIEWER_STRANGER_TOKEN", "viewer-stranger")
-        store = PostgresExecutionStore("dbname=unused")
-        monkeypatch.setattr(store, "transaction", unexpected_query)
-        calls = Counter()
-        app = create_app(viewer_enabled=True)
-        app.state.access = DurableDemoAccess(store, graphs=instrumented_graphs(calls))
-        app.state.viewer_store = store
-        app.state.viewer_identities = viewer_identities(app.state.access)
-
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://lab") as client:
+        async with viewer_lab(monkeypatch) as (app, client, _):
             denied = await client.get(base)
             assert denied.status_code == 401
             assert denied.headers["cache-control"] == "no-store"
@@ -112,8 +105,8 @@ def test_graph_definitions_use_the_registry_without_sessions_or_database_queries
             assert (await client.get(base, headers=auth)).json() == {"items": []}
             app.state.access.grants[identity.actor.id].add(REVIEW)
             assert [item["graph"] for item in (await client.get(base, headers=auth)).json()["items"]] == ["review"]
-            assert not calls
-    asyncio.run(run())
+            assert not app.state.calls
+    run_db(run())
 
 
 def test_opt_in_owner_listing(monkeypatch):
@@ -196,3 +189,100 @@ def test_listing_filters_pagination_and_snapshot_projection(monkeypatch):
             fields = (await client.get(f"{base}/{first}", headers=auth)).json()["fields"]
             assert {"ref": {"key": "amount", "entity": "request", "scope": "input"}, "value": None} in fields
     run_db(run())
+
+
+async def write_catalog_executions(dsn):
+    first = definitions()[QUOTE]
+    second = Graph(
+        initial="calculate", fields=tuple(first.fields.values()), input_fields=(AMOUNT,),
+        nodes=(first.nodes["calculate"],),
+    )
+    registry = {GraphRef("quote", "1"): first, GraphRef("quote", "2"): second}
+    async with PostgresExecutionStore(dsn) as store:
+        await store.migrate()
+        await migrate_owners(store)
+        await store.publish_graphs(registry)
+        access = DurableDemoAccess(store, graphs={QUOTE: first, "quote@2": second, "quote@0": first})
+        access.grants[AGENT.id] = {QUOTE, "quote@2", "quote@0"}
+        ids = {}
+        for version in ("0", "1", "2"):
+            execution = await access.start(f"quote@{version}", actor=AGENT)
+            assert execution is not None
+            session = execution.session
+            await session.provide_data(values={AMOUNT: 120}, actor=AGENT, expected_revision=0)
+            if version != "2":
+                await session.perform_action(action="confirm_quote", actor=HUMAN, expected_revision=1)
+            ids[version] = session.id
+        # Exercise the event-based fallback for snapshots without a node summary.
+        async with store.transaction() as connection:
+            await connection.execute("""
+                UPDATE bagentgraph_execution SET snapshot = snapshot - 'node_facts' WHERE id = %s
+                """, (ids["1"],))
+    return ids
+
+
+def test_independent_viewer_reads_exact_versions_and_activity_without_historical_topology():
+    async def run():
+        async with isolated_dsn() as dsn:
+            root = Path(__file__).resolve().parents[1]
+            worker = await asyncio.to_thread(
+                subprocess.run, [sys.executable, str(Path(__file__).resolve())],
+                cwd=root, env={**os.environ, "PYTHONPATH": str(root), "BAGENTGRAPH_TEST_POSTGRES_DSN": dsn},
+                capture_output=True, timeout=30,
+            )
+            assert worker.returncode == 0
+            ids = json.loads(worker.stdout)
+            async with PostgresExecutionStore(dsn) as reader:
+                app = FastAPI()
+                app.include_router(router)
+                app.state.viewer_store = reader
+                app.state.pod = None
+                app.state.trace_enabled = False
+                app.state.access = DurableDemoAccess(reader, graphs={})
+                allowed = frozenset(f"quote@{version}" for version in ids)
+                owner = Actor("reader", read_fields={AMOUNT})
+                foreign = Actor("foreign", read_fields={AMOUNT})
+                for actor, account in ((owner, "account-a"), (foreign, "account-b")):
+                    app.state.access.principals[actor.id] = account
+                    app.state.access.grants[actor.id] = allowed
+                app.state.viewer_identities = {
+                    "Bearer reader": ViewerIdentity("account-a", allowed, owner),
+                    "Bearer foreign": ViewerIdentity("account-b", allowed, foreign),
+                }
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://lab") as client:
+                    auth = headers("reader")
+                    catalog = (await client.get("/api/viewer/graphs", headers=auth)).json()
+                    assert [item["version"] for item in catalog["items"]] == ["1", "2"]
+                    base = "/api/viewer/executions"
+                    listing = (await client.get(base, headers=auth)).json()
+                    assert {item["id"] for item in listing["items"]} == set(ids.values())
+                    for version, expected in (("1", ["calculate", "confirmation"]), ("2", ["calculate"])):
+                        response = await client.get(f"{base}/{ids[version]}", headers=auth)
+                        assert response.status_code == 200
+                        detail = response.json()
+                        assert detail["topologyState"] == "available" and detail["version"] == version
+                        assert [node["id"] for node in detail["diagram"]["nodes"]] == expected
+                        assert [node["state"] for node in detail["diagram"]["nodes"]] == ["COMPLETED"] * len(expected)
+                        assert detail["diagram"]["route"] == expected
+                        assert [field["ref"]["key"] for field in detail["fields"]] == [AMOUNT.key]
+                        assert CONFIRMED_BY.key not in response.text and PREMIUM.key not in response.text
+
+                    historic = f"{base}/{ids['0']}"
+                    response = await client.get(historic, headers=auth)
+                    assert response.status_code == 200
+                    detail = response.json()
+                    assert detail["version"] == "0" and detail["status"] == "COMPLETED"
+                    assert detail["topologyState"] == "unavailable" and detail["diagram"] is None
+                    assert detail["fields"] == []
+                    activity = await client.get(f"{historic}/activity", headers=auth)
+                    assert activity.status_code == 200
+                    assert {item["type"] for item in activity.json()["items"]} == {"committed"}
+                    assert {field["key"] for item in activity.json()["items"] for field in item["fields"]} == {AMOUNT.key}
+                    for path in (historic, f"{historic}/activity"):
+                        assert (await client.get(path, headers=headers("foreign"))).status_code == 404
+
+    run_db(run())
+
+
+if __name__ == "__main__":
+    print(json.dumps(run_db(write_catalog_executions(os.environ["BAGENTGRAPH_TEST_POSTGRES_DSN"]))))

@@ -69,11 +69,13 @@ class DurableDemoAccess:
         self._presentation = Presentation()
         self._labels = {QUOTE: "Quote", REVIEW: "Review"}
 
-    def graph_definitions(self, *, actor: Actor, graphs: Set[str]) -> dict[GraphRef, Graph]:
+    def allowed_refs(self, *, actor: Actor, graphs: Set[str] | None = None) -> tuple[GraphRef, ...]:
         if actor.id not in self.principals:
-            return {}
-        allowed = self.grants.get(actor.id, set()) & graphs
-        return {ref: self._registry[ref] for graph_id, ref in self._references.items() if graph_id in allowed}
+            return ()
+        allowed = self.grants.get(actor.id, frozenset())
+        if graphs is not None:
+            allowed = allowed & graphs
+        return tuple(GraphRef(*graph_id.rsplit("@", 1)) for graph_id in sorted(allowed))
 
     async def catalog(self, *, actor: Actor) -> ExecutionCatalog:
         principal = self.principals.get(actor.id)
@@ -111,26 +113,35 @@ class DurableDemoAccess:
         )
         return Execution(session, self._presentation)
 
-    async def resolve(
+    async def read_execution(
         self, execution_id: str, *, actor: Actor, graphs: Set[str] | None = None,
-    ) -> Execution | None:
+    ) -> ExecutionRecord | None:
         principal = self.principals.get(actor.id)
-        if principal is None:
+        allowed = self.allowed_refs(actor=actor, graphs=graphs)
+        if not allowed:
             return None
         async with self._store.transaction() as connection:
             result = await connection.execute(
                 """
-                SELECT e.graph_key, e.graph_version
+                SELECT e.graph_key, e.graph_version, e.revision, e.snapshot, e.format_version
                   FROM bagentgraph_demo_owner o JOIN bagentgraph_execution e ON e.id = o.execution_id
                  WHERE o.execution_id = %s AND o.owner_id = %s
                 """,
                 (execution_id, principal),
             )
             row = await result.fetchone()
-        allowed = self.grants.get(actor.id, set())
-        if graphs is not None:
-            allowed = allowed & graphs
-        if row is None or f"{row[0]}@{row[1]}" not in allowed:
+        if row is None:
+            return None
+        key, version, revision, snapshot, format_version = row
+        ref = GraphRef(key, version)
+        if ref not in allowed:
+            return None
+        return ExecutionRecord(execution_id, revision, ref, snapshot, format_version)
+
+    async def resolve(
+        self, execution_id: str, *, actor: Actor, graphs: Set[str] | None = None,
+    ) -> Execution | None:
+        if await self.read_execution(execution_id, actor=actor, graphs=graphs) is None:
             return None
         session = await Session.reopen(execution_id, registry=self._registry, store=self._store)
         return Execution(session, self._presentation)

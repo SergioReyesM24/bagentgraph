@@ -8,6 +8,7 @@ const executions = [
 const ref = { key: "amount", entity: "order", scope: "purchase" };
 const detail = {
   ...executions[0], currentNode: "review", waitingFor: "DATA",
+  topologyState: "available",
   diagram: {
     route: ["start", "review"],
     nodes: [
@@ -38,7 +39,7 @@ const committed = {
   confirmedRevision: 4, expectedRevision: null, actualRevision: null, fields: [ref],
 };
 
-async function mockViewer(page: Page, options: { unavailable?: boolean; linked?: boolean } = {}) {
+async function mockViewer(page: Page, options: { unavailable?: boolean; linked?: boolean; missingTopology?: boolean } = {}) {
   const requests: URL[] = [];
   await page.route("**/api/viewer/**", async (route: Route) => {
     const url = new URL(route.request().url());
@@ -68,12 +69,24 @@ async function mockViewer(page: Page, options: { unavailable?: boolean; linked?:
       body = { items, nextCursor: !options.unavailable && type === "all" && !cursor ? "next" : null,
         revision: 4, traceState: options.unavailable ? "unavailable" : "available", refreshRequired: false };
     } else {
-      body = url.pathname.endsWith("/exec-blue") ? blueDetail : detail;
+      const execution = url.pathname.endsWith("/exec-blue") ? blueDetail : detail;
+      body = options.missingTopology
+        ? { ...execution, topologyState: "unavailable", diagram: null, fields: [] }
+        : execution;
     }
     await route.fulfill({ json: body });
   });
   return requests;
 }
+
+test("una ejecución sin topología conserva su registro de actividad", async ({ page }) => {
+  await mockViewer(page, { missingTopology: true, unavailable: true });
+  await page.goto("/viewer.html?execution=exec-amber");
+  await expect(page.getByText("La topología de esta versión no está disponible.")).toBeVisible();
+  await page.locator("summary", { hasText: "Registro de actividad" }).click();
+  await expect(page.getByRole("heading", { name: "Actividad reciente" })).toBeVisible();
+  await expect(page.getByText("Campo aportado")).toBeVisible();
+});
 
 test("el detalle ocupa su propia vista y al volver conserva los filtros del listado", async ({ page }) => {
   const requests = await mockViewer(page);
