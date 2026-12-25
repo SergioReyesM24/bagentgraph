@@ -53,8 +53,11 @@ def _instance(
         "initialNode": graph.initial,
     }
     if state is not None:
+        route = list(state.path)
+        if state.status is not Status.COMPLETED:
+            route.append(state.node_id)
         result.update(status=state.status.value, currentNode=state.node_id,
-                      waitingFor=state.waiting_for.value if state.waiting_for else None)
+                      waitingFor=state.waiting_for.value if state.waiting_for else None, route=route)
     return result
 
 
@@ -69,9 +72,12 @@ def _node_state(node_id: str, state: Snapshot, facts: Mapping[str, str]) -> str:
     return "INACTIVE" if last else "NOT_VISITED"
 
 
-def describe_graph(graph: Graph) -> dict:
+def describe_graph(graph: Graph, *, read_fields: Set[FieldRef] | None = None) -> dict:
     """Describe possible paths without evaluating any handler or guard."""
-    return {"schemaVersion": 1, "kind": "definition", "instances": [_instance((), graph)],
+    instance = _instance((), graph, read_fields=read_fields)
+    inputs = sorted(graph.input_fields, key=lambda ref: (ref.key, ref.entity, ref.scope))
+    instance["inputFields"] = _field_identities(inputs, read_fields)
+    return {"schemaVersion": 1, "kind": "definition", "instances": [instance],
             "expansionLinks": []}
 
 

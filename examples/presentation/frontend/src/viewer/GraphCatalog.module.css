@@ -1,0 +1,249 @@
+.catalog,
+.overview {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+}
+
+.catalog {
+  gap: 22px;
+}
+
+.catalogHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.catalogHeader h1 {
+  font-size: clamp(29px, 3vw, 38px);
+  font-weight: 730;
+  line-height: 1.12;
+}
+
+.graphChoice {
+  inline-size: min(100%, 18rem);
+}
+
+.workspace {
+  display: grid;
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+}
+
+.inspector {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.fieldUsage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fieldArrow {
+  display: inline-grid;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 650 14px/1 "Segoe UI Symbol", system-ui, sans-serif;
+}
+
+.fieldArrow[data-direction="output"] {
+  background: var(--positive-soft);
+  color: var(--positive);
+}
+
+.inspectorHeader {
+  display: grid;
+  gap: 5px;
+  padding: 16px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.inspectorHeader h2 {
+  font-size: 22px;
+  font-weight: 690;
+  line-height: 1.25;
+}
+
+.inspectorLabel {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.nodeMeta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.inspectorSections {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+}
+
+.fields {
+  table-layout: fixed;
+  font-size: 13px;
+}
+
+.fields :is(th, td) {
+  padding: 7px 0;
+  background: none;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.fields :is(th, td) + :is(th, td) {
+  padding-inline-start: 9px;
+}
+
+.fields thead th {
+  font-size: 12px;
+}
+
+.fields thead th:first-child {
+  width: 66%;
+}
+
+.inputs thead th:first-child {
+  width: 51%;
+}
+
+.fields tbody th {
+  color: var(--ink);
+  font-weight: 560;
+}
+
+.fields tbody tr:last-child > th {
+  border-bottom: 0;
+}
+
+.fieldContext {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.fields tbody td,
+.empty,
+.guard {
+  color: var(--muted);
+}
+
+.empty {
+  margin-top: 8px;
+}
+
+.routes {
+  display: grid;
+  gap: 1px;
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.routes > li {
+  min-width: 0;
+  padding-block: 3px;
+}
+
+.routes > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.routeButton {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.routeButton:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.routeButton > span {
+  color: var(--accent);
+}
+
+.guard {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 7px 7px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.guard code {
+  color: var(--ink);
+}
+
+.condition {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-end: 4px;
+  color: var(--accent);
+}
+
+.condition::before {
+  width: 12px;
+  border-top: 1px dashed currentColor;
+  content: "";
+}
+
+@media (min-width: 1100px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) minmax(285px, 330px);
+  }
+
+  .inspector {
+    position: sticky;
+    top: 16px;
+    max-height: calc(100dvh - 32px);
+    overflow: auto;
+  }
+}
+
+@media (max-width: 760px) {
+  .catalog,
+  .workspace {
+    gap: 14px;
+  }
+
+  .graphChoice {
+    inline-size: 100%;
+  }
+}

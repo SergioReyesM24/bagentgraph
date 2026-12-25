@@ -17,12 +17,14 @@ from business_graph.agent_tools import ExecutionTools
 from business_graph.postgres import PostgresExecutionStore
 from examples.agent_executions import AGENT, AMOUNT, HUMAN, PREMIUM, PRIORITY, QUOTE, REVIEW, definitions
 from examples.durable_agent_postgres import DurableDemoAccess, migrate_owners
+from examples.durable_pods.graph_examples import EXAMPLE_FIELDS, EXAMPLE_GRAPHS
 from examples.durable_viewer.api import ViewerIdentity, router as viewer_router
 from examples.durable_viewer.traces import PostgresActivitySink, migrate_traces
 
 
 STRANGER = Actor("other-test-owner")
 VIEWER_GRAPHS = frozenset({QUOTE, REVIEW})
+CATALOG_GRAPHS = VIEWER_GRAPHS.union(EXAMPLE_GRAPHS)
 router = APIRouter()
 
 
@@ -37,7 +39,7 @@ def instrumented_graphs(calls):
 
         return replace(node, run=record)
 
-    return {
+    instrumented = {
         key: Graph(
             initial=graph.initial,
             nodes=tuple(wrap(node) for node in graph.nodes.values()),
@@ -46,6 +48,7 @@ def instrumented_graphs(calls):
         )
         for key, graph in definitions().items()
     }
+    return {**EXAMPLE_GRAPHS, **instrumented}
 
 
 @asynccontextmanager
@@ -73,9 +76,9 @@ async def lifespan(app):
 
 def viewer_identities(access: DurableDemoAccess) -> dict[str, ViewerIdentity]:
     identities = {}
-    for key, name, owner, fields in (
-        ("LAB_VIEWER_TOKEN", "viewer", "account-a", {AMOUNT, PREMIUM, PRIORITY}),
-        ("LAB_VIEWER_STRANGER_TOKEN", "viewer-stranger", "account-b", {AMOUNT}),
+    for key, name, owner, graphs, fields in (
+        ("LAB_VIEWER_TOKEN", "viewer", "account-a", CATALOG_GRAPHS, EXAMPLE_FIELDS | {AMOUNT, PREMIUM, PRIORITY}),
+        ("LAB_VIEWER_STRANGER_TOKEN", "viewer-stranger", "account-b", VIEWER_GRAPHS, frozenset({AMOUNT})),
     ):
         token = os.environ.get(key)
         if not token:
@@ -83,9 +86,9 @@ def viewer_identities(access: DurableDemoAccess) -> dict[str, ViewerIdentity]:
                 raise RuntimeError("The enabled viewer needs LAB_VIEWER_TOKEN")
             continue
         identity = Actor(name, read_fields=fields)
-        identities[f"Bearer {token}"] = ViewerIdentity(owner, VIEWER_GRAPHS, identity)
+        identities[f"Bearer {token}"] = ViewerIdentity(owner, graphs, identity)
         access.principals[identity.id] = owner
-        access.grants[identity.id] = VIEWER_GRAPHS
+        access.grants[identity.id] = graphs
     return identities
 
 

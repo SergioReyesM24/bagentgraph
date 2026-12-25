@@ -21,6 +21,7 @@ export const time = new Intl.DateTimeFormat("es", {
 });
 export const fieldLabel = (ref: Ref | string) =>
   typeof ref === "string" ? ref : [ref.key, ref.entity, ref.scope].join(" · ");
+export const nodeLabel = (id: string) => id.replace(/[_-]+/g, " ").trim() || id;
 
 export function Badge({ value }: { value: string }) {
   const tone = ({

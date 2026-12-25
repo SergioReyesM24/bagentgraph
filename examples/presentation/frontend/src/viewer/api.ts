@@ -9,6 +9,7 @@ export type Execution = {
   revision: number;
   lastActivity: string;
 };
+type FieldIdentity = Ref | string;
 type GraphNode = {
   id: string;
   diagramId: string;
@@ -16,14 +17,25 @@ type GraphNode = {
   state?: string;
   action?: string | null;
 };
-type Diagram = {
+type Transition = { source: string; target: string; conditional: boolean };
+export type Diagram = {
   nodes: GraphNode[];
-  transitions: { source: string; target: string; conditional: boolean }[];
+  transitions: Transition[];
+};
+export type GraphDefinition = {
+  graph: string;
+  version: string;
+  diagram: {
+    initialNode: string;
+    inputFields: FieldIdentity[];
+    nodes: (GraphNode & { reads: FieldIdentity[]; writes: FieldIdentity[] })[];
+    transitions: (Transition & { reads: FieldIdentity[] })[];
+  };
 };
 export type Detail = Omit<Execution, "lastActivity"> & {
   currentNode: string;
   waitingFor: string | null;
-  diagram: Diagram;
+  diagram: Diagram & { route?: string[] };
   fields: { ref: Ref; value: Json }[];
 };
 export type Activity = {
@@ -49,6 +61,7 @@ export type ActivityPage = Page<Activity> & {
 export type Filters = { graph: string; version: string; status: string; from: string; to: string };
 type RequestState<T> = { data?: T; error?: string; loading: boolean; dataRefresh?: number };
 export const ROOT = "/api/viewer/executions";
+export const GRAPHS = "/api/viewer/graphs";
 export const emptyFilters: Filters = { graph: "", version: "", status: "", from: "", to: "" };
 
 export function urlFor(path: string, values: Record<string, string | number | undefined> = {}) {
@@ -63,7 +76,7 @@ async function read<T>(url: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal, headers: { Accept: "application/json" } });
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) throw new Error("Acceso al visor restringido.");
-    if (response.status === 404) throw new Error("El visor o esta ejecución no está disponible.");
+    if (response.status === 404) throw new Error("El visor o el recurso solicitado no está disponible.");
     if (response.status === 422) throw new Error("Revisa los filtros o actualiza la consulta.");
     throw new Error("No se pudo consultar el visor. Vuelve a intentarlo.");
   }

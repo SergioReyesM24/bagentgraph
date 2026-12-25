@@ -64,8 +64,8 @@ test("Chromium inspects real executions after a pod replacement", async ({ page,
 
   await page.goto("/viewer.html");
   await expect(page.getByRole("heading", { name: "Ejecuciones" })).toBeVisible();
-  const aLink = page.getByRole("link", { name: evidence.executionA });
-  const bLink = page.getByRole("link", { name: evidence.executionB });
+  const aLink = page.getByRole("link", { name: `Ver detalle de ${evidence.executionA}` });
+  const bLink = page.getByRole("link", { name: `Ver detalle de ${evidence.executionB}` });
   await expect(aLink).toBeVisible();
   await expect(bLink).toBeVisible();
   await expect(page.getByRole("row").filter({ has: aLink })).toContainText("Completada");
@@ -75,8 +75,9 @@ test("Chromium inspects real executions after a pod replacement", async ({ page,
   await aLink.click();
   await expect(page).toHaveURL(new RegExp(`execution=${evidence.executionA}(?:&|$)`));
   await expect(page.getByRole("region", { name: "Grafo de ejecución" })).toBeInViewport();
-  await expect(aLink).toHaveAttribute("aria-current", "true");
-  await expect(bLink).toBeVisible();
+  await expect(aLink).toBeHidden();
+  await expect(bLink).toBeHidden();
+  await page.getByRole("navigation", { name: "Secciones de ejecución" }).getByRole("link", { name: "Actividad" }).click();
   await expect(page.getByRole("region", { name: "Cronología" })).toBeVisible();
   const detail = await read(`/${evidence.executionA}`) as {
     revision: number; fields: { ref: { key: string }; value: unknown }[];
@@ -106,12 +107,14 @@ test("Chromium inspects real executions after a pod replacement", async ({ page,
   await expect(page.getByText("Conflicto", { exact: true })).toBeVisible();
   await capture("02-actividad");
   await page.getByRole("button", { name: "Intentos" }).click();
-  const conflictRow = page.locator(".activity-item").filter({ hasText: "Conflicto" });
+  const chronology = page.getByRole("region", { name: "Cronología" });
+  const conflictRow = chronology.getByRole("listitem").filter({ hasText: "Conflicto" });
   await expect(conflictRow).toContainText("r2 → r3");
-  await expect(conflictRow.locator(".activity-meta button:not(.activity-expand)")).toHaveCount(0);
-  const human = page.locator(".activity-item").filter({ hasText: "customer" }).filter({ hasText: "Confirmado" });
+  await expect(conflictRow.getByRole("button")).toHaveCount(1);
+  const human = chronology.getByRole("listitem").filter({ hasText: "customer" }).filter({ hasText: "Confirmado" });
   await expect(human).toBeVisible();
-  await human.getByRole("button", { name: /r4/ }).click();
+  await human.getByRole("button", { name: "Inspeccionar intento: Ejecutar acción" }).click();
+  await page.getByRole("button", { name: "Ver cambios guardados en r4" }).click();
   await expect(page.getByRole("button", { name: "Cambios guardados" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText(/Se resaltan los eventos asociados/)).toBeVisible();
 
@@ -125,7 +128,7 @@ test("Chromium inspects real executions after a pod replacement", async ({ page,
   await expect(page.getByText("confirmed_by", { exact: true })).toHaveCount(0);
   await capture("04-datos");
 
-  await page.getByRole("button", { name: "Cerrar detalle de ejecución" }).click();
+  await page.getByRole("button", { name: /Volver/ }).click();
   await bLink.click();
   const b = await read(`/${evidence.executionB}`) as { revision: number; fields: { ref: { key: string }; value: unknown }[] };
   expect(b.revision).toBe(evidence.unchangedB);

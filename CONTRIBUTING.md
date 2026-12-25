@@ -19,7 +19,7 @@ npm ci
 npx playwright install chromium
 npm run build
 npm run test:e2e
-npm run test:e2e -- --config playwright.viewer.config.ts viewer.spec.ts
+npm run test:e2e -- --config playwright.viewer.config.ts viewer.spec.ts graphs.spec.ts
 ```
 
 Playwright starts the local servers with the deterministic chat provider. The test suite requires no Azure credentials.

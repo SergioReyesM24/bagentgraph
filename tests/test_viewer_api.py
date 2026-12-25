@@ -1,13 +1,16 @@
 import asyncio
+from collections import Counter
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from httpx import ASGITransport, AsyncClient
 
 from business_graph.postgres import PostgresExecutionStore
-from examples.agent_executions import AMOUNT, CONFIRMED_BY, PREMIUM, QUOTE, REVIEW
-from examples.durable_pods.app import create_app
-from examples.durable_agent_postgres import migrate_owners
+from examples.agent_executions import AMOUNT, CONFIRMED_BY, PREMIUM, PRIORITY, QUOTE, REVIEW
+from examples.durable_pods.app import create_app, instrumented_graphs, viewer_identities
+from examples.durable_pods.graph_examples import EXAMPLE_GRAPHS
+from examples.durable_agent_postgres import DurableDemoAccess, migrate_owners
 from examples.durable_viewer.traces import migrate_traces
 from test_postgres_store import isolated_dsn, run_db
 
@@ -47,6 +50,70 @@ async def provide(client, execution, amount, revision):
     )
     assert response.status_code == 200, response.text
     return response.json()["result"]["revision"]
+
+
+def test_graph_definitions_use_the_registry_without_sessions_or_database_queries(monkeypatch):
+    async def run():
+        base = "/api/viewer/graphs"
+        async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://lab") as client:
+            assert (await client.get(base, headers=headers("viewer"))).status_code == 404
+
+        def unexpected_query(*args, **kwargs):
+            raise AssertionError("Definitions must come from the graph registry")
+
+        monkeypatch.setenv("LAB_VIEWER_TOKEN", "viewer")
+        monkeypatch.setenv("LAB_VIEWER_STRANGER_TOKEN", "viewer-stranger")
+        store = PostgresExecutionStore("dbname=unused")
+        monkeypatch.setattr(store, "transaction", unexpected_query)
+        calls = Counter()
+        app = create_app(viewer_enabled=True)
+        app.state.access = DurableDemoAccess(store, graphs=instrumented_graphs(calls))
+        app.state.viewer_store = store
+        app.state.viewer_identities = viewer_identities(app.state.access)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://lab") as client:
+            denied = await client.get(base)
+            assert denied.status_code == 401
+            assert denied.headers["cache-control"] == "no-store"
+            auth = headers("viewer")
+            response = await client.get(base, headers=auth)
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            items = response.json()["items"]
+            assert {f"{item['graph']}@{item['version']}" for item in items} == set(EXAMPLE_GRAPHS) | {QUOTE, REVIEW}
+            assert len(items) >= 12
+            for item in items:
+                if f"{item['graph']}@{item['version']}" not in EXAMPLE_GRAPHS:
+                    continue
+                graph = item["diagram"]
+                assert graph["inputFields"] and any(node["writes"] for node in graph["nodes"])
+                branches = Counter(edge["source"] for edge in graph["transitions"] if edge["conditional"])
+                assert max(branches.values()) > 1
+                assert all(edge["reads"] for edge in graph["transitions"] if edge["conditional"])
+            quote = next(item["diagram"] for item in items if item["graph"] == "quote")
+            assert quote["initialNode"] == "calculate"
+            assert quote["inputFields"] == [{"key": AMOUNT.key, "entity": AMOUNT.entity, "scope": AMOUNT.scope}]
+            calculate, confirmation = quote["nodes"]
+            assert calculate["initial"] and calculate["reads"] == quote["inputFields"]
+            assert calculate["writes"][0]["key"] == PREMIUM.key
+            assert not confirmation["writes"] and "state" not in calculate
+            assert quote["transitions"] == [{
+                "source": calculate["diagramId"], "target": confirmation["diagramId"],
+                "conditional": False, "reads": [],
+            }]
+            assert CONFIRMED_BY.key not in response.text
+            restricted = await client.get(base, headers=headers("viewer-stranger"))
+            assert restricted.status_code == 200
+            assert {item["graph"] for item in restricted.json()["items"]} == {"quote", "review"}
+            assert all(field.key not in restricted.text for field in (PREMIUM, PRIORITY, CONFIRMED_BY))
+            identity = app.state.viewer_identities[auth["Authorization"]]
+            app.state.viewer_identities[auth["Authorization"]] = replace(identity, graphs=frozenset({REVIEW}))
+            app.state.access.grants[identity.actor.id] = {QUOTE}
+            assert (await client.get(base, headers=auth)).json() == {"items": []}
+            app.state.access.grants[identity.actor.id].add(REVIEW)
+            assert [item["graph"] for item in (await client.get(base, headers=auth)).json()["items"]] == ["review"]
+            assert not calls
+    asyncio.run(run())
 
 
 def test_opt_in_owner_listing(monkeypatch):

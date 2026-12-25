@@ -1,0 +1,120 @@
+.viewer-select {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.viewer-select > label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 620;
+}
+
+.viewer-select-trigger,
+.viewer-select-option {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.viewer-select-trigger {
+  display: flex;
+  min-width: 0;
+  min-height: var(--control-height);
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: start;
+}
+
+.viewer-select-trigger:hover {
+  background: var(--subtle);
+}
+
+.viewer-select-trigger[data-state="open"] {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.viewer-select-trigger > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-select-chevron,
+.viewer-select-scroll::before {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  color: var(--muted);
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.viewer-select-trigger[data-state="open"] .viewer-select-chevron,
+.viewer-select-scroll--up::before {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.viewer-select-menu {
+  z-index: 20;
+  width: max(168px, var(--radix-select-trigger-width));
+  max-width: var(--radix-select-content-available-width);
+  max-height: min(360px, var(--radix-select-content-available-height));
+  padding: 4px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: var(--menu-shadow);
+}
+
+.viewer-select-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 12px;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  color: var(--ink);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.viewer-select-option[data-state="checked"] {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.viewer-select-option[data-highlighted],
+.viewer-select-option:active {
+  outline: none;
+  background: var(--accent-soft);
+}
+
+.viewer-select-check {
+  width: 10px;
+  height: 6px;
+  justify-self: center;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-2px) rotate(-45deg);
+}
+
+.viewer-select-scroll {
+  display: grid;
+  height: 24px;
+  place-items: center;
+}
+
+.viewer-select-scroll::before {
+  content: "";
+}

@@ -69,6 +69,12 @@ class DurableDemoAccess:
         self._presentation = Presentation()
         self._labels = {QUOTE: "Quote", REVIEW: "Review"}
 
+    def graph_definitions(self, *, actor: Actor, graphs: Set[str]) -> dict[GraphRef, Graph]:
+        if actor.id not in self.principals:
+            return {}
+        allowed = self.grants.get(actor.id, set()) & graphs
+        return {ref: self._registry[ref] for graph_id, ref in self._references.items() if graph_id in allowed}
+
     async def catalog(self, *, actor: Actor) -> ExecutionCatalog:
         principal = self.principals.get(actor.id)
         allowed = self.grants.get(actor.id, set())

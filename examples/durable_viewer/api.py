@@ -13,6 +13,7 @@ from pydantic import AwareDatetime
 
 from business_graph import Actor, FieldRef, Status
 from business_graph.fields import field_identity
+from business_graph.inspection import describe_graph
 
 from . import queries
 
@@ -33,6 +34,19 @@ def _identity(request: Request, response: Response, authorization: str | None) -
     if identity is None:
         raise HTTPException(401, "Unknown viewer identity", headers={"Cache-Control": "no-store"})
     return identity
+
+
+@router.get("/graphs")
+async def graphs(
+    request: Request, response: Response, authorization: Annotated[str | None, Header()] = None,
+):
+    identity = _identity(request, response, authorization)
+    definitions = request.app.state.access.graph_definitions(actor=identity.actor, graphs=identity.graphs)
+    return {"items": [
+        {"graph": ref.key, "version": ref.version,
+         "diagram": describe_graph(graph, read_fields=identity.actor.read_fields)["instances"][0]}
+        for ref, graph in definitions.items()
+    ]}
 
 
 def _encode_cursor(data: dict) -> str:

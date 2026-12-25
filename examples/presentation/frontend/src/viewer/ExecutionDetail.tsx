@@ -4,10 +4,10 @@ import { refKey } from "../contract";
 import { ROOT, useResource } from "./api";
 import type { Detail } from "./api";
 import { Badge, Message, label } from "./components";
-import { followSection } from "./navigation";
+import { revealSection } from "./navigation";
+import { Disclosure } from "./Disclosure";
 import { ActivityPanel } from "./ExecutionActivity";
 import { GraphPanel } from "./ExecutionGraph";
-import "./execution-detail.css";
 
 function DataPanel({ detail }: { detail: Detail }) {
   return <section className="surface data-panel" id="data" tabIndex={-1} aria-label="Datos guardados">
@@ -47,7 +47,8 @@ function NodeInspector({ detail, node }: { detail: Detail; node: DiagramNode }) 
   const outgoing = detail.diagram.transitions.filter(edge => edge.source === node.diagramId);
   return <section className="surface node-inspector" id="node-inspector" tabIndex={-1}
     aria-label="Inspección del nodo seleccionado" aria-live="polite">
-      <header className="context-title"><h2>Nodo seleccionado</h2>{node.id === detail.currentNode && <span className="node-current-label">Nodo actual</span>}</header>
+      <header className="context-title"><h2>Nodo seleccionado</h2>{node.id === detail.currentNode &&
+        <span className="node-current-label">{detail.status === "COMPLETED" ? "Nodo final" : "Nodo actual"}</span>}</header>
       <div className="current-node">
         <strong className="node-name">{node.id}</strong>
         <Badge value={node.state ?? "NOT_VISITED"} />
@@ -57,8 +58,10 @@ function NodeInspector({ detail, node }: { detail: Detail; node: DiagramNode }) 
         {node.initial && <div><dt>Tipo</dt><dd>Nodo inicial</dd></div>}
         {node.action && <div><dt>Acción</dt><dd className="mono">{node.action}</dd></div>}
       </dl>}
-      <TransitionList heading="Entrantes" edges={incoming} endpoint="source" nodes={nodeByDiagramId} emptyLabel="Sin transiciones entrantes" />
-      <TransitionList heading="Salientes" edges={outgoing} endpoint="target" nodes={nodeByDiagramId} emptyLabel="Sin transiciones salientes" />
+      <Disclosure label="Transiciones del nodo">
+        <TransitionList heading="Entrantes" edges={incoming} endpoint="source" nodes={nodeByDiagramId} emptyLabel="Sin transiciones entrantes" />
+        <TransitionList heading="Salientes" edges={outgoing} endpoint="target" nodes={nodeByDiagramId} emptyLabel="Sin transiciones salientes" />
+      </Disclosure>
   </section>;
 }
 
@@ -67,7 +70,8 @@ function ExecutionMetadata({ detail }: { detail: Detail }) {
     <div><dt>Estado</dt><dd><Badge value={detail.status} /></dd></div>
     <div><dt>Grafo</dt><dd>{detail.graph} <span className="version">v{detail.version}</span></dd></div>
     <div><dt>Revisión</dt><dd className="mono">r{detail.revision}</dd></div>
-    {detail.currentNode && <div><dt>Nodo actual</dt><dd className="mono">{detail.currentNode}</dd></div>}
+    {detail.currentNode && <div><dt>{detail.status === "COMPLETED" ? "Nodo final" : "Nodo actual"}</dt>
+      <dd className="mono">{detail.currentNode}</dd></div>}
   </dl>;
 }
 
@@ -81,12 +85,12 @@ export function ExecutionDetail({ id, headingRef, refresh, onRetry }: {
     handledInitialHash.current = true;
     const targetId = window.location.hash.slice(1);
     if (["graph", "activity", "data", "node-inspector"].includes(targetId)) {
-      document.getElementById(targetId)?.scrollIntoView({ behavior: "auto", block: "start" });
+      revealSection(targetId)?.scrollIntoView({ behavior: "auto", block: "start" });
     }
   }, [request.data]);
   return <article className="execution-panel" id="execution-detail" aria-labelledby="execution-heading">
     <header className="detail-heading">
-      <p className="breadcrumb"><a href="#listing" onClick={followSection}>Ejecuciones</a><span aria-hidden="true">/</span><span className="mono">{id}</span></p>
+      <p className="execution-id mono">{id}</p>
       <h1 id="execution-heading" ref={headingRef} tabIndex={-1}>Detalle de ejecución</h1>
       {request.data && <ExecutionMetadata detail={request.data} />}
     </header>
@@ -107,10 +111,16 @@ function DetailContent({ id, detail, refreshSignal }: { id: string; detail: Deta
     ?? null;
   return <div className="execution-sections">
     <div className="graph-inspector-layout">
-      <GraphPanel detail={detail} selectedNodeId={selectedNode?.id ?? null} onSelectNode={setSelectedNodeOverride} />
+      <GraphPanel diagram={detail.diagram} execution={{
+        currentNode: detail.status === "COMPLETED" ? undefined : detail.currentNode,
+        waitingFor: detail.waitingFor,
+        route: detail.diagram.route,
+      }} selectedNodeId={selectedNode?.id ?? null} onSelectNode={setSelectedNodeOverride} />
       {selectedNode && <NodeInspector detail={detail} node={selectedNode} />}
     </div>
-    <ActivityPanel id={id} revision={detail.revision} refreshSignal={refreshSignal} />
-    <DataPanel detail={detail} />
+    <Disclosure label="Registro de actividad">
+      <ActivityPanel id={id} revision={detail.revision} refreshSignal={refreshSignal} />
+    </Disclosure>
+    <Disclosure label="Datos guardados"><DataPanel detail={detail} /></Disclosure>
   </div>;
 }

@@ -1,4 +1,4 @@
-import type { Detail } from "./api";
+import type { Diagram } from "./api";
 
 type GraphPoint = { x: number; y: number; column: number };
 type GraphEdgePath = { index: number; path: string; conditional: boolean };
@@ -18,7 +18,7 @@ const rowStep = 92;
 const margin = 20;
 const top = 28;
 
-export function layoutExecutionGraph(diagram: Detail["diagram"]): ExecutionGraphLayout {
+export function layoutExecutionGraph(diagram: Diagram): ExecutionGraphLayout {
   const { nodes, transitions } = diagram;
   const first = nodes.find(node => node.initial) ?? nodes[0];
   const outgoing = new Map(nodes.map(node => [node.diagramId, [] as string[]]));

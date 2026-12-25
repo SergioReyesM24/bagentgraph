@@ -41,7 +41,7 @@ jobs:
           npx playwright install chromium
           npm run build
           npm run test:e2e
-          npm run test:e2e -- --config playwright.viewer.config.ts viewer.spec.ts
+          npm run test:e2e -- --config playwright.viewer.config.ts viewer.spec.ts graphs.spec.ts
       - name: Build and verify the documentation site
         working-directory: docs-site
         run: |
