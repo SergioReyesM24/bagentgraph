@@ -1,8 +1,12 @@
 # <img src="docs-site/src/assets/brand.svg" width="36" height="36" alt=""> BAgentGraph
 
-BAgentGraph is an asynchronous Python library for running workflows defined as graphs. Nodes declare the fields they read and write. Sessions validate input changes, recalculate dependent results, and check which actions each actor can run.
+BAgentGraph is an asynchronous Python library that lets an LLM agent interact with workflows defined as graphs. Your application registers function tools with the model and invokes the selected tool with the application's actor. The graph validates inputs, recalculates dependent results, and checks which actions the actor can run.
 
-The reference demo combines home and life insurance. A shared field appears once, each product applies its own rules, and the user confirms each quote separately.
+- `discover` reads the actor's visible fields, available actions, and current revision.
+- `provide_data` supplies field values and returns the updated view.
+- `perform_action` runs an available action for the actor. Both write tools require the current revision.
+
+The [reference demo](examples/presentation/README.md) shares a home and life insurance application between chat and a form. The chat can supply the birth date or home area, and the user confirms each quote in the form. The optional Azure OpenAI adapter sends tool results back to the model so it can continue the turn and reply.
 
 The [documentation site](docs-site/README.md) includes a quickstart, guides, and API reference in English and Spanish.
 
@@ -17,6 +21,34 @@ python examples/combined_insurance.py
 ```
 
 The distribution is named `bagentgraph` and the Python import is `business_graph`. Install the wheel from the [GitHub release](https://github.com/SergioReyesM24/bagentgraph/releases) or use a checkout to run the examples. The Python core runs without FastAPI, React, or cloud credentials. The [React demo](examples/presentation/README.md) includes setup instructions for the form, optional Azure chat, and local inspector.
+
+## Follow a batched chat update
+
+The user enters **Nací el 1945-05-01 y la vivienda tiene 140 m²**. One tool call saves both values. The animation recreates the verified tool trace with a stylized chat, an illustrative reply, and a simplified view of the Home, Life, and Group Policy definitions. The camera follows the write to the two input fields. The overview includes conditional paths and the three insured-person instances created by the demo.
+
+![Animated reconstruction of a chat that saves a birth date and home area. The camera moves from the Home, Life, and Group Policy branches to the two fields written by provide_data. Both values appear in the form at revision 4.](docs/assets/insurance-chat.gif)
+
+Run the [trace script](docs/assets/insurance-trace.py) from the repository root after installing the library as shown above. It starts the same demo graphs and actor in memory, then submits both values directly through the tools.
+
+```sh
+python -c "import runpy; runpy.run_path('docs/assets/insurance-trace.py', run_name='__main__')"
+```
+
+The built-in deterministic chat handles one field per message. The replay script supplies both fields in one call using the same tool schema. See the [React and Azure OpenAI setup](examples/presentation/README.md#chat-compartido-y-azure-openai).
+
+```text
+discover({})
+→ revision 3, writable fields person.birth_date and property.area_m2
+
+provide_data({
+  "expectedRevision": 3,
+  "changes": [
+    {"ref": {"key": "person.birth_date", "entity": "Ana", "scope": "application"}, "value": "1945-05-01"},
+    {"ref": {"key": "property.area_m2", "entity": "home", "scope": "application"}, "value": 140}
+  ]
+})
+→ revision 4, person.birth_date = "1945-05-01", property.area_m2 = 140
+```
 
 ## Define and run a workflow
 
@@ -53,7 +85,7 @@ For permission-aware fields, use `Field` and `FieldRef` with an explicit entity 
 
 ## Let an agent operate independent executions
 
-Run the [two-graph example](examples/agent_executions.py) from the repository root.
+The [two-graph example](examples/agent_executions.py) uses a deterministic script to start a quote and a review, supply data to both, and run the review's `triage` action. It also recovers from a stale quote revision after a customer edit, then confirms the quote as the customer. Run it from the repository root.
 
 ```sh
 python -m examples.agent_executions
