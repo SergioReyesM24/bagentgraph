@@ -1,6 +1,6 @@
 # Demo de presentación
 
-La demo local tramita seguros ficticios con un actor asignado por la aplicación y sesiones en memoria. FastAPI es un adaptador opcional. React consume la misma vista JSON que puede utilizar otro cliente.
+La demo local tramita seguros ficticios con un actor asignado por la aplicación. Usa sesiones en memoria por defecto y admite PostgreSQL. FastAPI es un adaptador opcional. React consume la misma vista JSON que puede utilizar otro cliente.
 
 ## Ejecutar en Windows
 
@@ -24,6 +24,18 @@ Abre [la demo local](http://127.0.0.1:4173). Introduce una fecha de 1955 para ve
 
 En otros sistemas, usa `.venv/bin/python` y `npm`.
 
+## Reabrir solicitudes con PostgreSQL
+
+Instala el extra `postgres` y configura el DSN de una base de datos local para la demo. El backend aplica el esquema al arrancar.
+
+```powershell
+.venv/Scripts/python.exe -m pip install -e '.[test,demo,postgres]'
+$env:BUSINESS_GRAPH_POSTGRES_DSN = 'host=127.0.0.1 dbname=insurance_demo user=postgres'
+.venv/Scripts/python.exe -c "import asyncio, uvicorn; asyncio.run(uvicorn.Server(uvicorn.Config('examples.presentation.app:app', host='127.0.0.1', port=8765)).serve(), loop_factory=asyncio.SelectorEventLoop)"
+```
+
+En Linux y macOS puedes usar el comando habitual de Uvicorn con la misma variable de entorno. Guarda un dato por formulario y otro por chat. Tras reiniciar el backend con el mismo DSN, recarga la URL de la solicitud. El parámetro `session` conserva el identificador y el navegador recupera los datos, el estado de cada producto y la revisión. Los mensajes visibles del chat pertenecen a la pantalla.
+
 ## Contrato JSON v1
 
 | Operación | Petición |
@@ -46,6 +58,8 @@ npm.cmd run test:e2e
 ```
 
 Playwright inicia y detiene los dos servidores para la prueba.
+
+Para la prueba de integración, configura `BAGENTGRAPH_TEST_POSTGRES_DSN` con una base donde el usuario pueda crear esquemas y ejecuta `.venv/Scripts/python.exe -m pytest -q tests/test_composed_postgres.py`. La prueba cierra una instancia del backend y abre otra con un pool y un registro de grafos nuevos.
 
 ## Chat compartido y Azure OpenAI
 
@@ -76,4 +90,4 @@ Inicia Uvicorn con la variable `BUSINESS_GRAPH_INSPECTOR=1` y abre [el inspector
 | Mermaid como texto | Añadir `format=mermaid` a la misma ruta |
 | Eventos | `GET /api/sessions/{id}/inspection/events?limit=25` |
 
-La página de eventos devuelve `throughRevision` y `nextCursor`. Para continuar usa la misma `throughRevision` como parámetro `through` y envía la revisión y posición del cursor como `afterRevision` y `afterPosition`. Los identificadores de actor, instancia y campo permiten diagnosticar la ejecución. El historial omite los valores de los campos y las excepciones internas y se pierde al reiniciar el servidor local.
+La página de eventos devuelve `throughRevision` y `nextCursor`. Para continuar usa la misma `throughRevision` como parámetro `through` y envía la revisión y posición del cursor como `afterRevision` y `afterPosition`. Los identificadores de actor, instancia y campo permiten diagnosticar la ejecución. El historial omite los valores de los campos y las excepciones internas. PostgreSQL conserva los eventos confirmados entre reinicios.

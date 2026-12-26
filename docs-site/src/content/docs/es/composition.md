@@ -64,6 +64,8 @@ Esto permite, por ejemplo, recopilar los datos y la aprobación de cada persona 
 
 ## Almacenamiento y acceso
 
-`ComposedSession` utiliza un almacén de sesión normal y, en esta versión, funciona en memoria. La API duradera `Session` / `ExecutionStore` almacena grafos independientes. Cada instancia usa los permisos de campos y acciones del actor. La aplicación decide quién accede a la composición y qué grafos puede añadir.
+Usa `ComposedSession.start_durable(ref, instance_id=..., registry=..., actor=..., store=...)` con un `ExecutionStore`. Guarda `session.id` y pásalo a `ComposedSession.reopen(session_id, registry=..., store=...)` después de un reinicio. Pasa el objeto de grafo registrado a `add_graph`. Mantén en el registro todas las versiones de los grafos raíz en uso. La función que crea el grafo de un miembro debe reproducir el mismo grafo hijo para ese miembro en una versión dada del grafo padre.
+
+El almacén confirma las entradas compartidas, las instantáneas de las instancias y los eventos bajo una sola revisión. Cada instancia usa los permisos de campos y acciones del actor. La aplicación decide quién accede a la composición y qué grafos puede añadir.
 
 Consulta [ejemplos](./examples) para ver un ejemplo funcional de productos y listas compartidas. Los conceptos de [grafos](./graphs) y [sesiones](./sessions) se aplican a cada instancia.

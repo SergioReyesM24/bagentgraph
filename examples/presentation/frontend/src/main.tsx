@@ -27,13 +27,28 @@ function App() {
   const [messages, setMessages] = useState<{ role: "Tú" | "Asistente"; text: string }[]>([]);
   useEffect(() => {
     let mounted = true;
-    exchange("/api/sessions", "POST")
-      .then(({ view }) => { if (mounted) setView(view); })
-      .catch(() => { if (mounted) setNotice("No se pudo iniciar la sesión."); });
+    const url = new URL(window.location.href);
+    const sessionId = url.searchParams.get("session");
+    const request = sessionId
+      ? exchange("/api/sessions/" + encodeURIComponent(sessionId), "GET")
+      : exchange("/api/sessions", "POST");
+    request.then(({ view }) => {
+      if (!mounted) return;
+      url.searchParams.set("session", view.sessionId);
+      window.history.replaceState(null, "", url);
+      setView(view);
+    }).catch(() => {
+      if (mounted) setNotice(sessionId ? "No se pudo reabrir la solicitud." : "No se pudo iniciar la sesión.");
+    });
     return () => { mounted = false; };
   }, []);
 
-  if (!view) return <main><h1>Solicitud de seguros</h1><p role="status">{notice || "Cargando la solicitud…"}</p></main>;
+  if (!view) return (
+    <main>
+      <h1>Solicitud de seguros</h1><p role="status">{notice || "Cargando la solicitud…"}</p>
+      {notice && <a href="./">Iniciar otra solicitud</a>}
+    </main>
+  );
   const current = view;
   const fields = current.groups.flatMap(group => group.fields);
   const pending = fields.filter(field => field.editable && fieldKey(field) in drafts);

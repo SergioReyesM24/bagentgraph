@@ -64,6 +64,8 @@ This supports workflows such as collecting details and approval for each insured
 
 ## Storage and access
 
-`ComposedSession` uses a regular session store and is currently in memory in this release. The durable `Session` / `ExecutionStore` API stores independent graphs. Each instance uses the actor's field and action grants. The application decides who can access the composition and which graphs it can add.
+Use `ComposedSession.start_durable(ref, instance_id=..., registry=..., actor=..., store=...)` with an `ExecutionStore`. Save `session.id` and pass it to `ComposedSession.reopen(session_id, registry=..., store=...)` after a restart. Pass the registered graph object to `add_graph`. Keep every root graph version available in the registry. Expansion factories must reproduce the same child graph for a given member within that parent version.
+
+The store commits the shared inputs, instance snapshots and events under one revision. Each instance uses the actor's field and action grants. The application decides who can access the composition and which graphs it can add.
 
 For a working product-sharing and roster example, see [examples](./examples). The core [graph](./graphs) and [session](./sessions) concepts apply to each instance.

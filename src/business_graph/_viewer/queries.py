@@ -22,6 +22,7 @@ def _graph_filter(graphs: tuple[GraphRef, ...] | None) -> tuple[sql.SQL, tuple]:
 
 def _execution_filter(scope: ViewerScope) -> tuple[sql.Composable, tuple]:
     graphs, parameters = _graph_filter(scope.graphs)
+    graphs = sql.SQL("({}) AND (e.snapshot->>'kind') IS DISTINCT FROM 'composition'").format(graphs)
     if scope.ownership is None:
         return graphs, parameters
     predicate = sql.SQL("""{} AND EXISTS (

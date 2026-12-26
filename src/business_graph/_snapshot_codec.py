@@ -23,7 +23,11 @@ def _data(data: Data) -> list:
 
 
 def encode_snapshot(state: Snapshot, ref: GraphRef) -> ExecutionRecord:
-    return ExecutionRecord(state.session_id, state.revision, ref, {
+    return ExecutionRecord(state.session_id, state.revision, ref, snapshot_payload(state))
+
+
+def snapshot_payload(state: Snapshot) -> dict[str, JsonValue]:
+    return {
         "node": state.node_id,
         "data": _data(state.data),
         "status": state.status.value,
@@ -36,7 +40,7 @@ def encode_snapshot(state: Snapshot, ref: GraphRef) -> ExecutionRecord:
         "requested_inputs": [field_identity(key) for key in state.requested_inputs],
         "path": list(state.path),
         **({"node_facts": dict(state.node_facts)} if state.node_facts is not None else {}),
-    })
+    }
 
 
 def _object(value) -> dict:
@@ -73,7 +77,9 @@ def validate_record(record: ExecutionRecord, execution_id: str) -> None:
         raise InvalidExecutionRecord("Unsupported or mismatched execution record")
 
 
-def decode_snapshot(record: ExecutionRecord, graph: Graph) -> Snapshot:
+def decode_snapshot(
+    record: ExecutionRecord, graph: Graph, *, instance_id: tuple[str, ...] = (),
+) -> Snapshot:
     fields = graph.input_fields | {key for node in graph.nodes.values() for key in node.outputs}
 
     def field(value) -> FieldKey:
@@ -124,7 +130,10 @@ def decode_snapshot(record: ExecutionRecord, graph: Graph) -> Snapshot:
         raw = _object(record.snapshot)
         status = Status(raw["status"])
         wait = WaitReason(raw["wait"]) if raw["wait"] is not None else None
-        if (status is Status.WAITING) != (wait is not None) or wait is WaitReason.CHILDREN:
+        node_id = node(raw["node"])
+        if (status is Status.WAITING) != (wait is not None) or (
+            wait is WaitReason.CHILDREN and (not instance_id or node_id not in graph.expansions)
+        ):
             raise ValueError
         facts = None
         if "node_facts" in raw:
@@ -134,7 +143,7 @@ def decode_snapshot(record: ExecutionRecord, graph: Graph) -> Snapshot:
         return Snapshot(
             session_id=record.id,
             revision=record.revision,
-            node_id=node(raw["node"]),
+            node_id=node_id,
             data=data(raw["data"]),
             status=status,
             waiting_for=wait,
@@ -149,6 +158,7 @@ def decode_snapshot(record: ExecutionRecord, graph: Graph) -> Snapshot:
             retry_pending=frozenset(map(node, _array(raw["retry_pending"]))),
             requested_inputs=tuple(map(field, _array(raw["requested_inputs"]))),
             path=tuple(map(node, _array(raw["path"]))),
+            instance_id=instance_id,
             node_facts=None if facts is None else MappingProxyType(facts),
         )
     except (KeyError, TypeError, ValueError, RecursionError):

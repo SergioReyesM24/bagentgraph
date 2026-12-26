@@ -87,6 +87,6 @@ jobs:
           BAGENTGRAPH_TEST_POSTGRES_DSN: host=127.0.0.1 port=${{ job.services.postgres.ports[5432] }} user=postgres dbname=postgres
         run: |
           python -m pip install -e '.[test,demo,viewer]' build
-          python -m pytest -q tests/test_postgres_store.py tests/test_viewer_api.py tests/test_viewer_timeline.py
+          python -m pytest -q tests/test_postgres_store.py tests/test_composed_postgres.py tests/test_viewer_api.py tests/test_viewer_timeline.py
           python -m build --wheel
           python tests/viewer_wheel_smoke.py dist/*.whl

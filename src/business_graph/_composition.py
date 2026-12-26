@@ -6,14 +6,17 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from uuid import uuid4
 
+from ._composed_storage import ComposedStorage
 from ._engine import (
     ActionUnavailable, Snapshot, Status, WaitReason, advance, available_actions, revise, rewind,
 )
 from ._events import Event, Recorder, event_page
+from ._snapshot_codec import validate_record
 from .fields import Data, Field, FieldRef, InvalidInput, changed_fields, freeze_data
 from .graph import Graph
 from .inspection import inspect_session
-from .session import Actor, SessionView, _Storage, _check_revision, _publish_revision, instance_view
+from .persistence import ExecutionStore, GraphRef
+from .session import Actor, SessionView, _Storage, _check_revision, _publish_revision, _registered_graph, instance_view
 
 type InstanceId = tuple[str, ...]
 
@@ -33,6 +36,7 @@ class ComposedView:
 class _Instance:
     graph: Graph
     state: Snapshot
+    ref: GraphRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +98,7 @@ class _Draft:
             if expansion.roster in self.data:
                 expansion.people(self.data[expansion.roster])
 
-    def add(self, key: InstanceId, graph: Graph) -> None:
+    def add(self, key: InstanceId, graph: Graph, ref: GraphRef | None = None) -> None:
         if graph.dependencies is None:
             raise InvalidInput("Composition requires graphs with semantic fields")
         if key in self.available:
@@ -103,7 +107,7 @@ class _Draft:
         state = Snapshot(
             self.base.session_id, self.base.revision, graph.initial, freeze_data({}), instance_id=key
         )
-        self.available[key] = _Instance(graph, state)
+        self.available[key] = _Instance(graph, state, ref)
         self.events.add("instance_added", key)
 
     def supply(self, actor: Actor, values: Mapping[FieldRef, object]) -> bool:
@@ -191,7 +195,7 @@ class _Draft:
                 break
             ready.add(gate)
 
-        self.active[key] = _Instance(graph, state)
+        self.active[key] = replace(instance, state=state)
         return state
 
     async def _settle_children(
@@ -221,6 +225,30 @@ class ComposedSession:
         self._id = session_id
         self._store = store
 
+    @property
+    def id(self) -> str:
+        return self._id
+
+    @classmethod
+    async def start_durable(
+        cls, ref: GraphRef, *, instance_id: str, registry: Mapping[GraphRef, Graph],
+        actor: Actor, store: ExecutionStore,
+    ) -> ComposedSession:
+        return await cls.start(
+            _registered_graph(registry, ref), instance_id=instance_id, actor=actor,
+            store=ComposedStorage(store, registry, ref),
+        )
+
+    @classmethod
+    async def reopen(
+        cls, execution_id: str, *, registry: Mapping[GraphRef, Graph], store: ExecutionStore,
+    ) -> ComposedSession:
+        record = await store.read(execution_id)
+        validate_record(record, execution_id)
+        adapter = ComposedStorage(store, registry, record.graph)
+        adapter.restore(record, execution_id)
+        return cls(execution_id, adapter)
+
     @classmethod
     async def start(
         cls, graph: Graph, *, instance_id: str, actor: Actor, store: _Storage[_Aggregate],
@@ -229,7 +257,8 @@ class ComposedSession:
         initial = _Aggregate(session_id, 0, freeze_data({}), MappingProxyType({}))
         draft = _Draft(initial)
         draft.events.add("session_created")
-        draft.add(cls._root_key(instance_id), graph)
+        ref = store.graph_ref(graph) if isinstance(store, ComposedStorage) else None
+        draft.add(cls._root_key(instance_id), graph, ref)
         settled = await draft.settle(actor)
         settled = replace(settled, history=draft.events.commit(0, actor.id))
         await asyncio.sleep(0)
@@ -254,13 +283,16 @@ class ComposedSession:
         self, *, after: tuple[int, int] | None = None, through: int | None = None, limit: int = 50,
     ) -> dict:
         state = await self._store.read(self._id)
+        if isinstance(self._store, ComposedStorage):
+            return await self._store.events(state, after=after, through=through, limit=limit)
         return event_page(state.history, state.revision, after=after, through=through, limit=limit)
 
     async def add_graph(
         self, graph: Graph, *, instance_id: str, actor: Actor, expected_revision: int,
     ) -> ComposedView:
         draft = await self._edit(expected_revision)
-        draft.add(self._root_key(instance_id), graph)
+        ref = self._store.graph_ref(graph) if isinstance(self._store, ComposedStorage) else None
+        draft.add(self._root_key(instance_id), graph, ref)
         return await self._publish(await draft.settle(actor), actor, expected_revision, draft.events)
 
     async def provide_data(

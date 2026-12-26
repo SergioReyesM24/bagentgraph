@@ -45,4 +45,4 @@ python -m pip install -e ".[postgres]"
 
 Abre un pool asíncrono acotado de `PostgresExecutionStore` por proceso y ciérralo al apagarlo. Registra las mismas versiones de grafo en cada réplica. Registra y verifica en la aplicación quién es titular de cada ejecución. Consulta [ejemplos de PostgreSQL](./examples) para ver el adaptador de referencia y el laboratorio de dos pods.
 
-En esta versión, la persistencia admite sesiones `Session` independientes. `ComposedSession` permanece en memoria. Para ejemplos locales sin reinicios, `MemorySessionStore` no necesita una base de datos. Consulta la [referencia](./api) para más detalles de los tipos.
+El mismo almacén admite sesiones `Session` independientes y [composiciones duraderas](./composition). Para ejemplos locales sin reinicios, `MemorySessionStore` no necesita una base de datos. Consulta la [referencia](./api) para más detalles de los tipos.
