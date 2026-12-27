@@ -73,6 +73,6 @@ For a known transient failure, raise `RetryableNodeError` when repeating that no
 - Keep one pool per process. Use a shared database when replicas must reopen the same executions.
 - On Windows, start the Psycopg async pool under `asyncio.SelectorEventLoop` using `asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)`.
 
-`MemorySessionStore` is local to one event loop and loses data when its process stops. PostgreSQL persistence in this release supports independent `Session` executions. `ComposedSession` uses in-memory storage. A network failure around commit can leave the caller unsure whether a write finished. Read the execution again before deciding what to do, and use application-level idempotency for external effects.
+`MemorySessionStore` is local to one event loop and loses data when its process stops. PostgreSQL supports durable `Session` and `ComposedSession` executions. A network failure around commit can leave the caller unsure whether a write finished. Read the execution again before deciding what to do, and use application-level idempotency for external effects.
 
 For demo-specific Azure configuration, frontend setup, and inspection routes, see [Presentation](./presentation). For the API and public exception types, see [API reference](./api).

@@ -73,6 +73,6 @@ Para un fallo transitorio conocido, lanza `RetryableNodeError` cuando sea seguro
 - Mantén un pool por proceso. Usa una base de datos compartida cuando las réplicas deban reabrir las mismas ejecuciones.
 - En Windows, inicia el pool asíncrono de Psycopg con `asyncio.SelectorEventLoop`, mediante `asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)`.
 
-`MemorySessionStore` es local a un bucle de eventos y pierde los datos cuando termina el proceso. La persistencia PostgreSQL de esta versión admite ejecuciones independientes de `Session`. `ComposedSession` usa almacenamiento en memoria. Si se pierde la conexión durante una confirmación, el cliente puede no saber si la escritura terminó. Vuelve a leer la ejecución antes de decidir y aplica idempotencia en la aplicación a los efectos externos.
+`MemorySessionStore` es local a un bucle de eventos y pierde los datos cuando termina el proceso. PostgreSQL admite ejecuciones duraderas de `Session` y `ComposedSession`. Si se pierde la conexión durante una confirmación, el cliente puede no saber si la escritura terminó. Vuelve a leer la ejecución antes de decidir y aplica idempotencia en la aplicación a los efectos externos.
 
 Para configurar Azure, el frontend y las rutas de inspección de la demo, consulta [Presentación](./presentation). Para la API y las excepciones públicas, consulta la [referencia de API](./api).

@@ -1,4 +1,4 @@
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 import os
 from typing import Annotated, Literal
@@ -15,31 +15,37 @@ from business_graph.inspection import to_mermaid
 
 from .chat import ChatRunner, ChatTurn, ChatUnavailable, DemoChat
 from .commands import ActionCommand, ChatCommand, DataCommand
-from .demo import ACTOR, CHAT_ACTOR, CONFIG, start_demo
+from .demo import ACTOR, CHAT_ACTOR, CONFIG, HOME, configure_demo, demo_registry, start_demo
 
 
 def create_app(
     actor: Actor = ACTOR, *, chat_runner: ChatRunner | None = None,
-    inspection: bool | None = None,
+    inspection: bool | None = None, postgres_dsn: str | None = None,
 ) -> FastAPI:
     provider = os.environ.get("BUSINESS_GRAPH_CHAT_PROVIDER", "demo")
     local_runner = chat_runner if chat_runner is not None else (DemoChat() if provider == "demo" else None)
+    registry = demo_registry()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        if local_runner is not None:
-            app.state.chat = local_runner
-            yield
-        elif provider == "azure":
-            from .azure_chat import AzureChat
+        async with AsyncExitStack() as stack:
+            if postgres_dsn:
+                from business_graph.postgres import PostgresExecutionStore
 
-            azure = AzureChat.from_environment()
-            app.state.chat = azure
-            try:
-                yield
-            finally:
-                await azure.close()
-        else:
-            raise RuntimeError("Unknown BUSINESS_GRAPH_CHAT_PROVIDER")
+                postgres = await stack.enter_async_context(PostgresExecutionStore(postgres_dsn))
+                await postgres.migrate()
+                app.state.postgres = postgres
+            if local_runner is not None:
+                app.state.chat = local_runner
+            elif provider == "azure":
+                from .azure_chat import AzureChat
+
+                azure = AzureChat.from_environment()
+                stack.push_async_callback(azure.close)
+                app.state.chat = azure
+            else:
+                raise RuntimeError("Unknown BUSINESS_GRAPH_CHAT_PROVIDER")
+            yield
 
     app = FastAPI(title="Presentación de seguros ficticios", lifespan=lifespan)
     # ASGI clients used for local contract tests can inject the runner without a lifespan.
@@ -52,7 +58,9 @@ def create_app(
         write_fields=CHAT_ACTOR.write_fields & actor.write_fields,
     )
 
-    def session(session_id: str) -> ComposedSession:
+    async def session(session_id: str) -> ComposedSession:
+        if postgres_dsn:
+            return await ComposedSession.reopen(session_id, registry=registry, store=app.state.postgres)
         return ComposedSession(session_id, store)
 
     @app.exception_handler(KeyError)
@@ -69,27 +77,38 @@ def create_app(
 
     @app.exception_handler(RevisionConflict)
     async def conflict(request: Request, error: RevisionConflict) -> JSONResponse:
-        current = await session(request.path_params["session_id"]).observe(actor=actor)
+        shared = await session(request.path_params["session_id"])
+        current = await shared.observe(actor=actor)
         return JSONResponse({"code": "revision_conflict", "view": present(current, CONFIG)}, status_code=409)
 
     @app.post("/api/sessions", status_code=201)
     async def create() -> dict:
-        return present(await (await start_demo(store)).observe(actor=actor), CONFIG)
+        if postgres_dsn:
+            shared = await ComposedSession.start_durable(
+                HOME, instance_id="home", registry=registry, actor=ACTOR, store=app.state.postgres,
+            )
+            await configure_demo(shared, registry)
+        else:
+            shared = await start_demo(store)
+        return present(await shared.observe(actor=actor), CONFIG)
 
     @app.get("/api/sessions/{session_id}")
     async def observe(session_id: str) -> dict:
-        return present(await session(session_id).observe(actor=actor), CONFIG)
+        shared = await session(session_id)
+        return present(await shared.observe(actor=actor), CONFIG)
 
     @app.patch("/api/sessions/{session_id}/data")
     async def provide_data(session_id: str, command: DataCommand) -> dict:
-        view = await session(session_id).provide_data(
+        shared = await session(session_id)
+        view = await shared.provide_data(
             actor=actor, values=command.values(), expected_revision=command.expectedRevision
         )
         return present(view, CONFIG)
 
     @app.post("/api/sessions/{session_id}/actions")
     async def perform_action(session_id: str, command: ActionCommand) -> dict:
-        view = await session(session_id).perform_action(
+        shared = await session(session_id)
+        view = await shared.perform_action(
             actor=actor, instance_id=tuple(command.instanceId), action=command.name,
             expected_revision=command.expectedRevision,
         )
@@ -97,7 +116,7 @@ def create_app(
 
     @app.post("/api/sessions/{session_id}/chat")
     async def chat(session_id: str, command: ChatCommand, request: Request):
-        shared = session(session_id)
+        shared = await session(session_id)
         turn = ChatTurn(AgentTools(shared, delegated_actor, CONFIG), command.expectedRevision)
         await turn.check_current()
         try:
@@ -118,7 +137,8 @@ def create_app(
         session_id: str, view: Literal["runtime", "definition"] = "runtime",
         format: Literal["json", "mermaid"] = "json",
     ):
-        projection = await session(session_id).inspect(definition=view == "definition")
+        shared = await session(session_id)
+        projection = await shared.inspect(definition=view == "definition")
         mermaid = to_mermaid(projection)
         if format == "mermaid":
             return PlainTextResponse(mermaid)
@@ -135,9 +155,10 @@ def create_app(
         if (afterRevision is None) != (afterPosition is None):
             raise InvalidInput("Provide both parts of the cursor")
         after = (afterRevision, afterPosition) if afterRevision is not None else None
-        return await session(session_id).events(after=after, through=through, limit=limit)
+        shared = await session(session_id)
+        return await shared.events(after=after, through=through, limit=limit)
 
     return app
 
 
-app = create_app()
+app = create_app(postgres_dsn=os.environ.get("BUSINESS_GRAPH_POSTGRES_DSN"))

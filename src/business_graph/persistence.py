@@ -1,4 +1,4 @@
-"""Portable storage contract for independent executions."""
+"""Portable storage contract for independent and composed executions."""
 
 from dataclasses import dataclass
 from typing import Protocol

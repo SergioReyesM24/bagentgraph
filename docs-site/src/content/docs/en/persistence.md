@@ -45,4 +45,4 @@ python -m pip install -e ".[postgres]"
 
 Open one bounded asynchronous `PostgresExecutionStore` pool per application process and close it during shutdown. Register the same graph versions on every replica. Store and verify execution ownership in the application. See the [PostgreSQL example](./examples) for the reference adapter and the two-pod acceptance lab.
 
-Persistence in this release supports independent `Session` executions. `ComposedSession` remains in memory. For local examples without restarts, `MemorySessionStore` needs no database. For more detail on the API types, see [reference](./api).
+The same store supports independent `Session` executions and [durable compositions](./composition). For local examples without restarts, `MemorySessionStore` needs no database. For more detail on the API types, see [reference](./api).

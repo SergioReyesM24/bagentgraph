@@ -19,6 +19,14 @@ test("edita el campo compartido, muestra el aviso de Vida y confirma solo Hogar"
   await expect(home.getByText("Completado")).toBeVisible();
   await expect(life.getByText("Pendiente")).toBeVisible();
   await expect(life.getByRole("button", { name: "Confirmar cotización" })).toBeEnabled();
+
+  const sessionUrl = page.url();
+  expect(new URL(sessionUrl).searchParams.get("session")).toBeTruthy();
+  await page.reload();
+  await expect(page).toHaveURL(sessionUrl);
+  await expect(birth).toHaveValue("1985-05-01");
+  await expect(home.getByText("Completado")).toBeVisible();
+  await expect(life.getByText("Pendiente")).toBeVisible();
 });
 
 test("retira a Luis y mantiene los datos y la aprobación de Eva", async ({ page }) => {
