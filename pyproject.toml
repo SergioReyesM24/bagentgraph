@@ -19,6 +19,8 @@ Issues = "https://github.com/SergioReyesM24/bagentgraph/issues"
 test = ["pytest>=8,<10"]
 demo = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "httpx>=0.28,<1"]
 azure = ["openai>=2,<3"]
+telemetry = ["opentelemetry-api>=1.30,<2"]
+otlp = ["bagentgraph[telemetry]", "opentelemetry-exporter-otlp-proto-http>=1.30,<2"]
 postgres = ["psycopg[binary,pool]>=3.2,<4", "psycopg-pool>=3.2,<4"]
 viewer = ["bagentgraph[postgres]", "fastapi>=0.115,<1", "uvicorn>=0.34,<1"]
 

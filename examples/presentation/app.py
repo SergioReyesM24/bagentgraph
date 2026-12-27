@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from business_graph import (
     ActionUnavailable, Actor, ComposedSession, InvalidInput, MemorySessionStore, RevisionConflict,
 )
+from business_graph._telemetry import traced
 from business_graph.agent_tools import AgentTools
 from business_graph.presentation import present
 from business_graph.inspection import to_mermaid
@@ -47,7 +48,11 @@ def create_app(
                 raise RuntimeError("Unknown BUSINESS_GRAPH_CHAT_PROVIDER")
             yield
 
-    app = FastAPI(title="Presentación de seguros ficticios", lifespan=lifespan)
+    # FastAPI's native telemetry can capture raw URLs and exception details.
+    app = FastAPI(
+        title="Presentación de seguros ficticios", lifespan=lifespan,
+        telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
+    )
     # ASGI clients used for local contract tests can inject the runner without a lifespan.
     if local_runner is not None:
         app.state.chat = local_runner
@@ -114,17 +119,21 @@ def create_app(
         )
         return present(view, CONFIG)
 
+    @traced("bagentgraph.chat.turn")
+    async def run_turn(shared: ComposedSession, command: ChatCommand, runner: ChatRunner):
+        turn = ChatTurn(AgentTools(shared, delegated_actor, CONFIG), command.expectedRevision)
+        await turn.check_current()
+        reply = await runner.reply(command.message, turn)
+        return {"reply": reply, "view": present(await shared.observe(actor=actor), CONFIG)}
+
     @app.post("/api/sessions/{session_id}/chat")
     async def chat(session_id: str, command: ChatCommand, request: Request):
         shared = await session(session_id)
-        turn = ChatTurn(AgentTools(shared, delegated_actor, CONFIG), command.expectedRevision)
-        await turn.check_current()
         try:
-            reply = await request.app.state.chat.reply(command.message, turn)
+            return await run_turn(shared, command, request.app.state.chat)
         except ChatUnavailable:
             view = present(await shared.observe(actor=actor), CONFIG)
             return JSONResponse({"code": "chat_unavailable", "view": view}, status_code=502)
-        return {"reply": reply, "view": present(await shared.observe(actor=actor), CONFIG)}
 
     enabled = inspection if inspection is not None else os.environ.get("BUSINESS_GRAPH_INSPECTOR") == "1"
 
@@ -157,6 +166,11 @@ def create_app(
         after = (afterRevision, afterPosition) if afterRevision is not None else None
         shared = await session(session_id)
         return await shared.events(after=after, through=through, limit=limit)
+
+    if os.environ.get("BUSINESS_GRAPH_TELEMETRY") == "1":
+        from .telemetry import RequestTelemetry
+
+        app.add_middleware(RequestTelemetry)
 
     return app
 

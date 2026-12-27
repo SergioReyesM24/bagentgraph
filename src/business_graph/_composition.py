@@ -12,6 +12,7 @@ from ._engine import (
 )
 from ._events import Event, Recorder, event_page
 from ._snapshot_codec import validate_record
+from ._telemetry import traced
 from .fields import Data, Field, FieldRef, InvalidInput, changed_fields, freeze_data
 from .graph import Graph
 from .inspection import inspect_session
@@ -240,6 +241,7 @@ class ComposedSession:
         )
 
     @classmethod
+    @traced("bagentgraph.composed_session.reopen")
     async def reopen(
         cls, execution_id: str, *, registry: Mapping[GraphRef, Graph], store: ExecutionStore,
     ) -> ComposedSession:
@@ -250,6 +252,7 @@ class ComposedSession:
         return cls(execution_id, adapter)
 
     @classmethod
+    @traced("bagentgraph.composed_session.start")
     async def start(
         cls, graph: Graph, *, instance_id: str, actor: Actor, store: _Storage[_Aggregate],
     ) -> ComposedSession:
@@ -271,6 +274,7 @@ class ComposedSession:
             raise InvalidInput("Graph instance identifiers must be nonempty strings")
         return (instance_id,)
 
+    @traced("bagentgraph.composed_session.observe")
     async def observe(self, *, actor: Actor) -> ComposedView:
         return (await self._store.read(self._id)).view(actor)
 
@@ -287,6 +291,7 @@ class ComposedSession:
             return await self._store.events(state, after=after, through=through, limit=limit)
         return event_page(state.history, state.revision, after=after, through=through, limit=limit)
 
+    @traced("bagentgraph.composed_session.add_graph")
     async def add_graph(
         self, graph: Graph, *, instance_id: str, actor: Actor, expected_revision: int,
     ) -> ComposedView:
@@ -295,6 +300,7 @@ class ComposedSession:
         draft.add(self._root_key(instance_id), graph, ref)
         return await self._publish(await draft.settle(actor), actor, expected_revision, draft.events)
 
+    @traced("bagentgraph.composed_session.provide_data")
     async def provide_data(
         self, *, actor: Actor, values: Mapping[FieldRef, object], expected_revision: int,
     ) -> ComposedView:
@@ -303,6 +309,7 @@ class ComposedSession:
             return draft.base.view(actor)
         return await self._publish(await draft.settle(actor), actor, expected_revision, draft.events)
 
+    @traced("bagentgraph.composed_session.perform_action")
     async def perform_action(
         self, *, actor: Actor, instance_id: InstanceId, action: str, expected_revision: int,
     ) -> ComposedView:

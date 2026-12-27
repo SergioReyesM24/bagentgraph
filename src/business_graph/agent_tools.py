@@ -15,6 +15,7 @@ from uuid import uuid4
 from ._composition import ComposedSession, ComposedView, InstanceId
 from ._engine import ActionUnavailable
 from ._events import ToolOperation, tool_operation
+from ._telemetry import traced
 from ._tool_arguments import arguments_match, field_changes, tool_definitions
 from .fields import FieldRef, InvalidInput
 from .presentation import Presentation, present
@@ -81,9 +82,11 @@ class ExecutionTools:
         self._actor = actor
         self._activity_sink = activity_sink
 
+    @traced("bagentgraph.tool.list_targets")
     async def list_targets(self) -> ExecutionCatalog:
         return await self._access.catalog(actor=self._actor)
 
+    @traced("bagentgraph.tool.start")
     async def start(self, graph_id: str) -> dict:
         self._require_id(graph_id)
         with self._trace("start", None):
@@ -186,9 +189,11 @@ class AgentTools:
         self._actor = actor
         self._presentation = presentation
 
+    @traced("bagentgraph.tool.discover")
     async def discover(self) -> dict:
         return self._catalog(await self._session.observe(actor=self._actor))
 
+    @traced("bagentgraph.tool.provide_data")
     async def provide_data(self, changes: Mapping[FieldRef, object], *, expected_revision: int) -> dict:
         self._check_revision_input(expected_revision)
         if not changes or any(not isinstance(ref, FieldRef) for ref in changes):
@@ -198,6 +203,7 @@ class AgentTools:
         )
         return self._catalog(view)
 
+    @traced("bagentgraph.tool.perform_action")
     async def perform_action(
         self, instance_id: InstanceId, name: str, *, expected_revision: int,
     ) -> dict:
