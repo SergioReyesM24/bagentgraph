@@ -19,6 +19,7 @@ from ._engine import (
 )
 from ._events import Event, Recorder, claim_operation, event_page
 from ._snapshot_codec import validate_record
+from ._telemetry import traced
 from .fields import Data, FieldKey, FieldRef, InvalidInput, freeze_data
 from .graph import Graph
 from .inspection import inspect_session
@@ -146,6 +147,7 @@ class Session:
         return self._store.ref if isinstance(self._store, DurableStorage) else None
 
     @classmethod
+    @traced("bagentgraph.session.start")
     async def start(cls, graph: Graph, *, actor: Actor, store: _Storage[Snapshot]) -> Session:
         if graph.expansions:
             raise ValueError("Starting a graph with expansions requires ComposedSession")
@@ -168,6 +170,7 @@ class Session:
         return await cls.start(graph, actor=actor, store=DurableStorage(store, graph, ref))
 
     @classmethod
+    @traced("bagentgraph.session.reopen")
     async def reopen(
         cls, execution_id: str, *, registry: Mapping[GraphRef, Graph], store: ExecutionStore,
     ) -> Session:
@@ -180,6 +183,7 @@ class Session:
         adapter.restore(record, execution_id)
         return cls(graph, execution_id, adapter)
 
+    @traced("bagentgraph.session.observe")
     async def observe(self, *, actor: Actor) -> SessionView:
         return self._view(await self._store.read(self._id), actor)
 
@@ -213,6 +217,7 @@ class Session:
             return event_page(history, state.revision, after=after, through=ceiling, limit=limit)
         return event_page(state.history, state.revision, after=after, through=through, limit=limit)
 
+    @traced("bagentgraph.session.provide_data")
     async def provide_data(
         self, *, actor: Actor, values: Mapping[FieldKey, object], expected_revision: int
     ) -> SessionView:
@@ -246,6 +251,7 @@ class Session:
         updated = await advance(self._graph, replace(state, data=data), actor.id, events)
         return await self._publish(updated, actor, expected_revision, events)
 
+    @traced("bagentgraph.session.perform_action")
     async def perform_action(
         self, *, actor: Actor, action: str, expected_revision: int
     ) -> SessionView:

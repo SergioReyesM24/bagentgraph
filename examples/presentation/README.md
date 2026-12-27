@@ -91,3 +91,62 @@ Inicia Uvicorn con la variable `BUSINESS_GRAPH_INSPECTOR=1` y abre [el inspector
 | Eventos | `GET /api/sessions/{id}/inspection/events?limit=25` |
 
 La página de eventos devuelve `throughRevision` y `nextCursor`. Para continuar usa la misma `throughRevision` como parámetro `through` y envía la revisión y posición del cursor como `afterRevision` y `afterPosition`. Los identificadores de actor, instancia y campo permiten diagnosticar la ejecución. El historial omite los valores de los campos y las excepciones internas. PostgreSQL conserva los eventos confirmados entre reinicios.
+
+## OpenTelemetry
+
+El SDK usa el proveedor global de trazas de la aplicación cuando está instalado
+`bagentgraph[telemetry]`. La aplicación elige el muestreo, los procesadores y el
+exportador. El SDK funciona sin ese extra y también con solo la API instalada.
+
+En la demo, `BUSINESS_GRAPH_TELEMETRY=1` añade el span HTTP y un log de acceso a
+nivel INFO en `bagentgraph.presentation`. El backend lee `traceparent` y
+`tracestate` según W3C Trace Context. Una traza de chat puede incluir el turno,
+las tools, las operaciones de sesión y la escritura en PostgreSQL. Para usar
+PostgreSQL, establece `BUSINESS_GRAPH_POSTGRES_DSN` como en la ejecución habitual
+de la demo.
+
+Para exportar al puerto HTTP de un collector OTLP, instala el extra y configura
+las variables antes de arrancar la aplicación. Ejemplo en PowerShell desde la
+raíz del repositorio:
+
+```powershell
+python -m pip install -e '.[demo,postgres,otlp]'
+$env:BUSINESS_GRAPH_TELEMETRY = '1'
+$env:OTEL_SERVICE_NAME = 'bagentgraph-presentation'
+$env:OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = 'http://localhost:4318/v1/traces'
+```
+
+Ejecuta este script desde la raíz del repositorio. Usa el exportador
+OTLP/HTTP y desactiva el log de acceso de Uvicorn para que el log de la demo
+registre la plantilla de ruta en lugar de la URL de la petición.
+
+```python
+import logging
+
+import uvicorn
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+logging.basicConfig()
+logging.getLogger("bagentgraph.presentation").setLevel(logging.INFO)
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+trace.set_tracer_provider(provider)
+try:
+    uvicorn.run("examples.presentation.app:app", port=8000, access_log=False)
+finally:
+    provider.shutdown()
+```
+
+La instrumentación propia registra nombres de operaciones, método HTTP,
+plantilla de ruta, estado y contexto de traza. Excluye mensajes de chat,
+valores y nombres de campos, argumentos, identificadores de sesión, URL,
+credenciales, SQL y detalles de excepciones. El historial de negocio y la
+actividad del visor se siguen consultando por sus interfaces existentes.
+
+Para verificar la traza con un exportador en memoria, configura
+`BAGENTGRAPH_TEST_POSTGRES_DSN` con una base de datos de pruebas y ejecuta
+`python -m pytest -q -s tests/test_telemetry.py`. La prueba PostgreSQL imprime
+los nombres de spans y los identificadores de tramo, traza y padre.

@@ -10,6 +10,7 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from ._telemetry import traced
 from .graph import Graph
 from .inspection import describe_graph
 from .persistence import EventCursor, EventRecord, ExecutionRecord, GraphRef
@@ -91,6 +92,7 @@ class PostgresExecutionStore:
     async def create(self, record: ExecutionRecord, events: tuple[EventRecord, ...]) -> None:
         await self.create_with(record, events)
 
+    @traced("bagentgraph.postgres.create")
     async def create_with(
         self, record: ExecutionRecord, events: tuple[EventRecord, ...], *,
         on_created: CreationHook | None = None,
@@ -115,6 +117,7 @@ class PostgresExecutionStore:
             if on_created is not None:
                 await on_created(connection)
 
+    @traced("bagentgraph.postgres.read")
     async def read(self, execution_id: str) -> ExecutionRecord:
         async with self.transaction() as connection:
             result = await connection.execute(
@@ -130,6 +133,7 @@ class PostgresExecutionStore:
         revision, key, version, format_version, snapshot = row
         return ExecutionRecord(execution_id, revision, GraphRef(key, version), snapshot, format_version)
 
+    @traced("bagentgraph.postgres.commit")
     async def commit(
         self, record: ExecutionRecord, expected_revision: int, events: tuple[EventRecord, ...],
     ) -> None:
@@ -159,6 +163,7 @@ class PostgresExecutionStore:
                 raise RevisionConflict(expected_revision, row[0])
             await _append_events(connection, record.id, record.revision, events)
 
+    @traced("bagentgraph.postgres.read_events")
     async def read_events(
         self, execution_id: str, *, after: EventCursor | None, through: int, limit: int,
     ) -> tuple[EventRecord, ...]:
